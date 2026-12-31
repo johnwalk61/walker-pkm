@@ -162,9 +162,9 @@ object GeminiAi {
     }
 
     /**
-     * Queries the live models list and picks the newest text-capable Flash
-     * model (the free tier line). Prefers flash-lite on a version tie — lite
-     * survived the last deprecation round when base flash did not.
+     * Queries the live models list and picks the newest text-capable model
+     * in the flash-lite tier (falling back to base flash only if no lite
+     * model is listed) — lite is the line that reliably stays available.
      */
     suspend fun detectLatestFlashModel(apiKey: String): String? = withContext(Dispatchers.IO) {
         val conn = URL("https://generativelanguage.googleapis.com/v1beta/models?key=$apiKey&pageSize=200")
@@ -194,18 +194,20 @@ object GeminiAi {
             ) continue
             candidates += name
         }
+        // Prefer the flash-lite tier over base flash (lite is the line that
+        // reliably stays free/available; base flash got deprecated), then
+        // the highest version within the tier.
         return candidates.maxWithOrNull { a, b ->
-            val va = versionKey(a)
-            val vb = versionKey(b)
-            var cmp = 0
-            for (i in 0 until maxOf(va.size, vb.size)) {
-                cmp = (if (i < va.size) va[i] else 0).compareTo(if (i < vb.size) vb[i] else 0)
-                if (cmp != 0) break
-            }
+            val liteA = if (a.contains("flash-lite")) 1 else 0
+            val liteB = if (b.contains("flash-lite")) 1 else 0
+            var cmp = liteA.compareTo(liteB)
             if (cmp == 0) {
-                val liteA = if (a.contains("flash-lite")) 1 else 0
-                val liteB = if (b.contains("flash-lite")) 1 else 0
-                cmp = liteA.compareTo(liteB)
+                val va = versionKey(a)
+                val vb = versionKey(b)
+                for (i in 0 until maxOf(va.size, vb.size)) {
+                    cmp = (if (i < va.size) va[i] else 0).compareTo(if (i < vb.size) vb[i] else 0)
+                    if (cmp != 0) break
+                }
             }
             cmp
         }

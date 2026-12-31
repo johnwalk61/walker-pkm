@@ -1418,6 +1418,16 @@ private fun SettingsScreen(notes: List<VoiceNote>) {
     var keyDraft by remember { mutableStateOf(prefs.getString("gemini_key", "").orEmpty()) }
     var modelDraft by remember { mutableStateOf(prefs.getString("gemini_model", GeminiAi.DEFAULT_MODEL) ?: GeminiAi.DEFAULT_MODEL) }
     var detecting by remember { mutableStateOf(false) }
+    var detectedModel by remember { mutableStateOf<String?>(null) }
+    var modelMenuOpen by remember { mutableStateOf(false) }
+    val modelOptions = listOfNotNull(
+        detectedModel,
+        GeminiAi.DEFAULT_MODEL,
+        "gemini-2.5-flash-lite",
+        "gemini-2.0-flash-lite",
+        "gemini-2.0-flash",
+        "gemini-1.5-flash",
+    ).distinct()
     var mode by remember { mutableStateOf(runCatching { SummarizeMode.valueOf(prefs.getString("summarize_mode", "AUTO") ?: "AUTO") }.getOrDefault(SummarizeMode.AUTO)) }
     var nanoStatus by remember { mutableStateOf<NanoStatus?>(null) }
     var checking by remember { mutableStateOf(false) }
@@ -1436,6 +1446,9 @@ private fun SettingsScreen(notes: List<VoiceNote>) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(stringResource(R.string.gemini_key_title), style = MaterialTheme.typography.titleMedium)
                 Text(stringResource(R.string.gemini_key_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                TextButton(onClick = { openUrl(context, "https://aistudio.google.com/apikey") }) {
+                    Text(stringResource(R.string.get_gemini_key_link))
+                }
                 OutlinedTextField(
                     value = keyDraft,
                     onValueChange = { keyDraft = it },
@@ -1444,13 +1457,35 @@ private fun SettingsScreen(notes: List<VoiceNote>) {
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                OutlinedTextField(
-                    value = modelDraft,
-                    onValueChange = { modelDraft = it },
-                    label = { Text(stringResource(R.string.gemini_model_label)) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                androidx.compose.material3.ExposedDropdownMenuBox(
+                    expanded = modelMenuOpen,
+                    onExpandedChange = { modelMenuOpen = it },
+                ) {
+                    OutlinedTextField(
+                        value = modelDraft,
+                        onValueChange = { modelDraft = it },
+                        label = { Text(stringResource(R.string.gemini_model_label)) },
+                        trailingIcon = {
+                            androidx.compose.material3.ExposedDropdownMenuDefaults.TrailingIcon(expanded = modelMenuOpen)
+                        },
+                        singleLine = true,
+                        modifier = Modifier.menuAnchor().fillMaxWidth(),
+                    )
+                    ExposedDropdownMenu(
+                        expanded = modelMenuOpen,
+                        onDismissRequest = { modelMenuOpen = false },
+                    ) {
+                        modelOptions.forEach { option ->
+                            androidx.compose.material3.DropdownMenuItem(
+                                text = { Text(option) },
+                                onClick = {
+                                    modelDraft = option
+                                    modelMenuOpen = false
+                                },
+                            )
+                        }
+                    }
+                }
                 Text(stringResource(R.string.gemini_model_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 OutlinedButton(
                     enabled = !detecting,
@@ -1465,6 +1500,7 @@ private fun SettingsScreen(notes: List<VoiceNote>) {
                             val found = runCatching { GeminiAi.detectLatestFlashModel(key) }.getOrNull()
                             detecting = false
                             if (!found.isNullOrBlank()) {
+                                detectedModel = found
                                 modelDraft = found
                                 prefs.edit().putString("gemini_model", found).apply()
                                 Toast.makeText(context, context.getString(R.string.detect_model_done, found), Toast.LENGTH_SHORT).show()

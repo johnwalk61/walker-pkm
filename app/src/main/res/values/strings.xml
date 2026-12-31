@@ -60,6 +60,7 @@
     <string name="detect_model">Auto-detect latest free model</string>
     <string name="detect_model_done">Model set to %1$s</string>
     <string name="detect_model_failed">Model detection failed — check your API key</string>
+    <string name="get_gemini_key_link">Get a free API key from Google AI Studio</string>
     <string name="transcribe">Transcribe</string>
     <string name="transcribing">Transcribing…</string>
     <string name="summarize">Summarize</string>
