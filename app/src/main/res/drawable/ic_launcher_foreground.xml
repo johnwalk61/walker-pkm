@@ -1,0 +1,38 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Walker PKM: microphone with sound bars and an AI sparkle -->
+    <path
+        android:fillColor="#FBBF24"
+        android:pathData="M30,17 l2.4,6.2 L38.6,25.6 l-6.2,2.4 L30,34.2 l-2.4,-6.2 L21.4,25.6 l6.2,-2.4 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M46,32 a8,8 0 0,1 16,0 v16 a8,8 0 0,1 -16,0 Z" />
+    <path
+        android:fillColor="#1E2A4A"
+        android:pathData="M54,36 a2.6,2.6 0 1,1 0.1,0 Z" />
+    <path
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="4"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000"
+        android:pathData="M38,46 a16,16 0 0,0 32,0" />
+    <path
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="4"
+        android:strokeLineCap="round"
+        android:pathData="M54,62 v10" />
+    <path
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="4"
+        android:strokeLineCap="round"
+        android:pathData="M42,76 h24" />
+    <path
+        android:fillColor="#FBBF24"
+        android:pathData="M71,44 h5 a2.5,2.5 0 0,1 2.5,2.5 v9 a2.5,2.5 0 0,1 -5,0 Z" />
+    <path
+        android:fillColor="#FBBF24"
+        android:pathData="M80.5,37 h5 a2.5,2.5 0 0,1 2.5,2.5 v23 a2.5,2.5 0 0,1 -5,0 Z" />
+</vector>
