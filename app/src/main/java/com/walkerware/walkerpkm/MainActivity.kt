@@ -140,6 +140,10 @@ import java.util.Locale
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        SuiteGrants.ensureListener(this)
+        SuiteGrants.onDone = {
+            Toast.makeText(this, "All Walker permissions granted", Toast.LENGTH_SHORT).show()
+        }
         setContent {
             val dark = isSystemInDarkTheme()
             val context = LocalContext.current
@@ -1602,6 +1606,26 @@ private fun SettingsScreen(notes: List<VoiceNote>) {
                 }
             }
         }
+
+        OutlinedButton(
+            onClick = {
+                when {
+                    !SuiteGrants.isInstalled(context) ->
+                        Toast.makeText(context, "Install Shizuku first", Toast.LENGTH_LONG).show()
+                    !SuiteGrants.isRunning() ->
+                        Toast.makeText(context, "Shizuku server not running — open Shizuku to start it", Toast.LENGTH_LONG).show()
+                    else -> {
+                        val started = SuiteGrants.grantAll(context)
+                        Toast.makeText(
+                            context,
+                            if (started) "Granting all Walker permissions…" else "Shizuku grant failed",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text("Grant all permissions (suite)") }
 
         AboutCard()
 
