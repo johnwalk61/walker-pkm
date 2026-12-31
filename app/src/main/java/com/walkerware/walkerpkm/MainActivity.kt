@@ -503,6 +503,10 @@ private fun NoteList(
         }
     }
     val totalMs = remember(pool) { pool.sumOf { it.durationMs } }
+    val sizeById = remember(notes) {
+        val dir = NoteStore.dir(context)
+        notes.associate { it.id to runCatching { it.audioFile(dir).length() }.getOrDefault(0L) }
+    }
 
     // Display rows: optional date-group headers when browsing unfiltered by text.
     val searching = query.isNotBlank()
@@ -812,7 +816,8 @@ private fun NoteList(
                             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
-                                        formatDate(note.createdAt),
+                                        formatDate(note.createdAt) +
+                                            formatSize(sizeById[note.id] ?: 0L).let { if (it.isNotEmpty()) " · $it" else "" },
                                         style = MaterialTheme.typography.labelMedium,
                                         color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.weight(1f),
@@ -1797,6 +1802,13 @@ private fun formatDuration(ms: Long): String {
     val m = totalSec / 60
     val s = totalSec % 60
     return if (m > 0) "%d:%02d".format(m, s) else "%d:%02d".format(0, s)
+}
+
+private fun formatSize(bytes: Long): String = when {
+    bytes <= 0L -> ""
+    bytes < 1024 -> "$bytes B"
+    bytes < 1024 * 1024 -> "%.0f KB".format(bytes / 1024.0)
+    else -> "%.1f MB".format(bytes / (1024.0 * 1024.0))
 }
 
 private fun formatDate(millis: Long): String =
