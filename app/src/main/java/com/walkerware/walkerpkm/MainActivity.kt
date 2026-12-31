@@ -64,6 +64,8 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material3.AlertDialog
@@ -1075,6 +1077,10 @@ private fun DetailScreen(note: VoiceNote, onBack: () -> Unit, onOpenSettings: ()
         }
     }
 
+    var speaking by remember(note.id) { mutableStateOf<String?>(null) }
+    val speaker = remember(note.id) { Speaker(context) { speaking = null } }
+    DisposableEffect(note.id) { onDispose { speaker.shutdown() } }
+
     val player = remember(note.id) {
         ExoPlayer.Builder(context).build().apply {
             if (!audioGone) {
@@ -1163,7 +1169,10 @@ private fun DetailScreen(note: VoiceNote, onBack: () -> Unit, onOpenSettings: ()
                     SelectionContainer {
                         Text(transcript, style = MaterialTheme.typography.bodyLarge)
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    ) {
                         FilledTonalButton(onClick = {
                             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                             cm.setPrimaryClip(ClipData.newPlainText("transcript", transcript))
@@ -1180,6 +1189,17 @@ private fun DetailScreen(note: VoiceNote, onBack: () -> Unit, onOpenSettings: ()
                             Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                             Text(stringResource(R.string.share))
+                        }
+                        FilledTonalButton(onClick = {
+                            if (speaking == "transcript") speaker.stop()
+                            else { speaking = "transcript"; speaker.speak(transcript) }
+                        }) {
+                            Icon(
+                                if (speaking == "transcript") Icons.Filled.Stop else Icons.Filled.PlayArrow,
+                                contentDescription = null, modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(if (speaking == "transcript") R.string.stop_listen else R.string.listen))
                         }
                     }
                 }
@@ -1255,6 +1275,16 @@ private fun DetailScreen(note: VoiceNote, onBack: () -> Unit, onOpenSettings: ()
                             Toast.makeText(context, R.string.copied, Toast.LENGTH_SHORT).show()
                         }) {
                             Icon(Icons.Filled.ContentCopy, contentDescription = stringResource(R.string.copy_summary), modifier = Modifier.size(18.dp))
+                        }
+                        IconButton(onClick = {
+                            if (speaking == "summary") speaker.stop()
+                            else { speaking = "summary"; speaker.speak(summary) }
+                        }) {
+                            Icon(
+                                if (speaking == "summary") Icons.Filled.Stop else Icons.Filled.VolumeUp,
+                                contentDescription = stringResource(R.string.listen_summary),
+                                modifier = Modifier.size(18.dp),
+                            )
                         }
                     }
                 }
