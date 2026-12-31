@@ -36,6 +36,7 @@
     <string name="rename">Rename</string>
     <string name="title_label">Title</string>
     <string name="copy_transcript">Copy transcript</string>
+    <string name="copy_summary">Copy summary</string>
     <string name="copied">Copied</string>
     <string name="share">Share</string>
     <string name="gemini_key_title">Gemini API key</string>
