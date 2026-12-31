@@ -53,6 +53,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Close
@@ -168,7 +169,7 @@ class MainActivity : ComponentActivity() {
 
 private sealed interface Screen {
     data object List : Screen
-    data object Import : Screen
+    data object Calls : Screen
     data class Record(val autoStart: Boolean = false) : Screen
     data object Settings : Screen
     data class Detail(val noteId: String) : Screen
@@ -232,7 +233,6 @@ private fun PkmRoot() {
                     Screen.List -> NoteList(
                         notes = notes,
                         onOpen = { screen = Screen.Detail(it.id) },
-                        onImportClick = { screen = Screen.Import },
                         onPullToRecord = { startRecording(autoStart = true) },
                         onArchiveSelected = { selectedNotes, archive ->
                             scope.launch {
@@ -326,7 +326,7 @@ private fun PkmRoot() {
                             screen = Screen.Detail(note.id)
                         }
                     }
-                    Screen.Import -> ImportScreen(
+                    Screen.Calls -> CallsScreen(
                         notes = notes,
                         onBack = { screen = Screen.List },
                         onImported = { note ->
@@ -398,6 +398,7 @@ private fun PkmRoot() {
                         startRecording()
                     }
                 },
+                onCalls = { screen = Screen.Calls },
                 onSettings = { screen = Screen.Settings },
             )
         }
@@ -409,7 +410,7 @@ private fun PkmRoot() {
 }
 
 @Composable
-private fun BottomBar(screen: Screen, recording: Boolean, onList: () -> Unit, onMic: () -> Unit, onSettings: () -> Unit) {
+private fun BottomBar(screen: Screen, recording: Boolean, onList: () -> Unit, onMic: () -> Unit, onCalls: () -> Unit, onSettings: () -> Unit) {
     Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
         Surface(
             shape = RoundedCornerShape(50),
@@ -423,6 +424,7 @@ private fun BottomBar(screen: Screen, recording: Boolean, onList: () -> Unit, on
                 horizontalArrangement = Arrangement.spacedBy(18.dp),
             ) {
                 BarItem(Icons.Filled.List, stringResource(R.string.notes_title), screen == Screen.List, onList)
+                BarItem(Icons.Filled.Call, stringResource(R.string.calls_title), screen == Screen.Calls, onCalls)
                 Surface(
                     shape = CircleShape,
                     color = if (recording) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
@@ -455,7 +457,6 @@ private fun BarItem(icon: ImageVector, label: String, selected: Boolean, onClick
 private fun NoteList(
     notes: List<VoiceNote>,
     onOpen: (VoiceNote) -> Unit,
-    onImportClick: () -> Unit,
     onPullToRecord: () -> Unit,
     onArchiveSelected: (List<VoiceNote>, Boolean) -> Unit,
     onDeleteSelected: (List<VoiceNote>) -> Unit,
@@ -567,9 +568,6 @@ private fun NoteList(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(bottom = 10.dp),
         )
-        TextButton(onClick = onImportClick, modifier = Modifier.padding(bottom = 6.dp)) {
-            Text(stringResource(R.string.import_recordings))
-        }
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
@@ -977,7 +975,7 @@ private data class ImportItem(
 )
 
 @Composable
-private fun ImportScreen(
+private fun CallsScreen(
     notes: List<VoiceNote>,
     onBack: () -> Unit,
     onImported: (VoiceNote) -> Unit,
@@ -987,6 +985,15 @@ private fun ImportScreen(
     var items by remember { mutableStateOf<List<ImportItem>>(emptyList()) }
     var denied by remember { mutableStateOf(false) }
     var importingUri by remember { mutableStateOf<String?>(null) }
+    var playingUri by remember { mutableStateOf<String?>(null) }
+    val player = remember { ExoPlayer.Builder(context).build() }
+    DisposableEffect(Unit) { onDispose { player.release() } }
+    LaunchedEffect(playingUri) {
+        while (playingUri != null) {
+            if (player.playbackState == androidx.media3.common.Player.STATE_ENDED) playingUri = null
+            delay(400)
+        }
+    }
     val importedUris = remember(notes) {
         notes.mapNotNull { it.sourceUri.takeIf { s -> s.isNotEmpty() } }.toSet()
     }
@@ -1036,12 +1043,12 @@ private fun ImportScreen(
         ) {
             IconButton(onClick = onBack) { Icon(Icons.Filled.ArrowBack, contentDescription = null) }
             Text(
-                stringResource(R.string.import_recordings),
+                stringResource(R.string.calls_title),
                 style = MaterialTheme.typography.headlineSmall,
             )
         }
         Text(
-            stringResource(R.string.import_subtitle),
+            stringResource(R.string.calls_subtitle),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(bottom = 12.dp),
@@ -1070,6 +1077,24 @@ private fun ImportScreen(
                             Modifier.padding(14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            val isPlayingThis = playingUri == item.uriString
+                            IconButton(onClick = {
+                                if (isPlayingThis) {
+                                    player.stop()
+                                    playingUri = null
+                                } else {
+                                    player.setMediaItem(MediaItem.fromUri(Uri.parse(item.uriString)))
+                                    player.prepare()
+                                    player.play()
+                                    playingUri = item.uriString
+                                }
+                            }) {
+                                Icon(
+                                    if (isPlayingThis) Icons.Filled.Stop else Icons.Filled.PlayArrow,
+                                    contentDescription = stringResource(R.string.listen),
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
+                            }
                             Column(Modifier.weight(1f)) {
                                 Text(item.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(

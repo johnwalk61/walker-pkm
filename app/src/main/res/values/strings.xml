@@ -77,8 +77,10 @@
     <string name="copy_summary">Copy summary</string>
     <string name="listen">Listen</string>
     <string name="import_recordings">Import call recordings</string>
+    <string name="calls_title">Calls</string>
+    <string name="calls_subtitle">Recordings made by Walker Call Answer (or the old AM Call Assistant folder). Play them here, or add one to your notes to transcribe and summarize it.</string>
     <string name="import_subtitle">Recordings made by Walker Call Answer (or the old AM Call Assistant folder). Importing copies the file in as a note you can transcribe and summarize.</string>
-    <string name="import_action">Import</string>
+    <string name="import_action">Add to notes</string>
     <string name="imported_label">Imported</string>
     <string name="import_empty">No call recordings found yet — answered calls will appear here.</string>
     <string name="import_permission_denied">Media/audio permission is needed to list call recordings. Grant it in system Settings → Apps → Walker PKM → Permissions, or re-open this screen.</string>
