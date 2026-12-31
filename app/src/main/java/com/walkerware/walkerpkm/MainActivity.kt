@@ -972,6 +972,7 @@ private data class ImportItem(
     val durationMs: Long,
     val sizeBytes: Long,
     val callLabel: String = "",
+    val reasonTag: String = "",
 )
 
 @Composable
@@ -1100,7 +1101,8 @@ private fun CallsScreen(
                                 Text(
                                     "${formatDate(item.dateAddedMs)} · ${formatDuration(item.durationMs)}" +
                                         formatSize(item.sizeBytes).let { if (it.isNotEmpty()) " · $it" else "" } +
-                                        item.callLabel.let { if (it.isNotEmpty()) " · $it" else "" },
+                                        item.callLabel.let { if (it.isNotEmpty()) " · $it" else "" } +
+                                        item.reasonTag.let { if (it.isNotEmpty()) " · $it" else "" },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -1169,12 +1171,15 @@ private fun queryCallRecordings(context: Context): List<ImportItem> {
                 while (cursor.moveToNext()) {
                     val id = cursor.getLong(idIdx)
                     if (id <= 0) continue
+                    val rawName = cursor.getString(nameIdx).orEmpty()
+                    val tag = Regex("_(?:in|out)_(.+)\\.[^.]+$").find(rawName)?.groupValues?.get(1).orEmpty()
                     out += ImportItem(
                         uriString = Uri.withAppendedPath(baseUri, id.toString()).toString(),
-                        name = cursor.getString(nameIdx).orEmpty(),
+                        name = rawName,
                         dateAddedMs = cursor.getLong(dateIdx) * 1000L,
                         durationMs = cursor.getLong(durIdx),
                         sizeBytes = if (sizeIdx >= 0) cursor.getLong(sizeIdx) else 0L,
+                        reasonTag = tag.replace('-', ' '),
                     )
                 }
             }
@@ -1258,7 +1263,9 @@ private fun importRecording(context: Context, item: ImportItem): VoiceNote? = ru
     }
     val stamp = SimpleDateFormat("MMM d, yyyy · HH:mm", Locale.getDefault())
         .format(Date(item.dateAddedMs))
-    val title = if (item.callLabel.isNotBlank()) "${item.callLabel} · $stamp" else stamp
+    val title = listOf(item.callLabel, item.reasonTag, stamp)
+        .filter { it.isNotBlank() }
+        .joinToString(" · ")
     NoteStore.importedNote(
         sourceUri = item.uriString,
         audioName = audioName,
