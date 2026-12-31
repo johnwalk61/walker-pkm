@@ -1165,20 +1165,14 @@ private fun DetailScreen(note: VoiceNote, onBack: () -> Unit, onOpenSettings: ()
                                 color = MaterialTheme.colorScheme.primary,
                             )
                         }
-                    }
-                    SelectionContainer {
-                        Text(transcript, style = MaterialTheme.typography.bodyLarge)
-                    }
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    ) {
-                        FilledTonalButton(onClick = {
+                        IconButton(onClick = {
                             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                             cm.setPrimaryClip(ClipData.newPlainText("transcript", transcript))
                             Toast.makeText(context, R.string.copied, Toast.LENGTH_SHORT).show()
-                        }) { Text(stringResource(R.string.copy_transcript)) }
-                        FilledTonalButton(onClick = {
+                        }) {
+                            Icon(Icons.Filled.ContentCopy, contentDescription = stringResource(R.string.copy_transcript), modifier = Modifier.size(18.dp))
+                        }
+                        IconButton(onClick = {
                             val send = Intent(Intent.ACTION_SEND).apply {
                                 type = "text/plain"
                                 putExtra(Intent.EXTRA_SUBJECT, title)
@@ -1186,21 +1180,21 @@ private fun DetailScreen(note: VoiceNote, onBack: () -> Unit, onOpenSettings: ()
                             }
                             context.startActivity(Intent.createChooser(send, null))
                         }) {
-                            Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(stringResource(R.string.share))
+                            Icon(Icons.Filled.Share, contentDescription = stringResource(R.string.share), modifier = Modifier.size(18.dp))
                         }
-                        FilledTonalButton(onClick = {
+                        IconButton(onClick = {
                             if (speaking == "transcript") speaker.stop()
                             else { speaking = "transcript"; speaker.speak(transcript) }
                         }) {
                             Icon(
-                                if (speaking == "transcript") Icons.Filled.Stop else Icons.Filled.PlayArrow,
-                                contentDescription = null, modifier = Modifier.size(18.dp),
+                                if (speaking == "transcript") Icons.Filled.Stop else Icons.Filled.VolumeUp,
+                                contentDescription = stringResource(if (speaking == "transcript") R.string.stop_listen else R.string.listen),
+                                modifier = Modifier.size(18.dp),
                             )
-                            Spacer(Modifier.width(6.dp))
-                            Text(stringResource(if (speaking == "transcript") R.string.stop_listen else R.string.listen))
                         }
+                    }
+                    SelectionContainer {
+                        Text(transcript, style = MaterialTheme.typography.bodyLarge)
                     }
                 }
             }
@@ -1275,6 +1269,16 @@ private fun DetailScreen(note: VoiceNote, onBack: () -> Unit, onOpenSettings: ()
                             Toast.makeText(context, R.string.copied, Toast.LENGTH_SHORT).show()
                         }) {
                             Icon(Icons.Filled.ContentCopy, contentDescription = stringResource(R.string.copy_summary), modifier = Modifier.size(18.dp))
+                        }
+                        IconButton(onClick = {
+                            val send = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_SUBJECT, title)
+                                putExtra(Intent.EXTRA_TEXT, summary)
+                            }
+                            context.startActivity(Intent.createChooser(send, null))
+                        }) {
+                            Icon(Icons.Filled.Share, contentDescription = stringResource(R.string.share), modifier = Modifier.size(18.dp))
                         }
                         IconButton(onClick = {
                             if (speaking == "summary") speaker.stop()
