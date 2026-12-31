@@ -21,6 +21,8 @@ data class VoiceNote(
     var audioDeleted: Boolean = false,
     /** 0 = not trashed; otherwise the trash timestamp (purged after 3 days). */
     var deletedAt: Long = 0L,
+    /** MediaStore uri this note was imported from, or "" for native recordings. */
+    var sourceUri: String = "",
 ) {
     fun audioFile(dir: File): File = File(dir, audioName)
     fun hasAudioFile(dir: File): Boolean = !audioDeleted && audioFile(dir).exists()
@@ -102,6 +104,21 @@ object NoteStore {
         )
     }
 
+    /** Builds a note for an imported recording file (already copied into the notes dir). */
+    fun importedNote(
+        sourceUri: String,
+        audioName: String,
+        durationMs: Long,
+        title: String,
+    ): VoiceNote = VoiceNote(
+        id = UUID.randomUUID().toString(),
+        createdAt = System.currentTimeMillis(),
+        title = title,
+        audioName = audioName,
+        durationMs = durationMs,
+        sourceUri = sourceUri,
+    )
+
     private fun toJson(note: VoiceNote): JSONObject = JSONObject().apply {
         put("id", note.id)
         put("createdAt", note.createdAt)
@@ -115,6 +132,7 @@ object NoteStore {
         put("summarySource", note.summarySource)
         put("archived", note.archived)
         put("audioDeleted", note.audioDeleted)
+        put("sourceUri", note.sourceUri)
         put("deletedAt", note.deletedAt)
     }
 
@@ -134,6 +152,7 @@ object NoteStore {
             summarySource = o.optString("summarySource"),
             archived = o.optBoolean("archived", false),
             audioDeleted = o.optBoolean("audioDeleted", false),
+            sourceUri = o.optString("sourceUri"),
             deletedAt = o.optLong("deletedAt", 0L),
         )
     }

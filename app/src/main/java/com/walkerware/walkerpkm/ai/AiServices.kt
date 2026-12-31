@@ -133,7 +133,13 @@ object GeminiAi {
                 JSONObject().put(
                     "inline_data",
                     JSONObject().apply {
-                        put("mime_type", "audio/mp4")
+                        put("mime_type", when (audio.extension.lowercase()) {
+                        "ogg" -> "audio/ogg"
+                        "opus" -> "audio/ogg"
+                        "wav" -> "audio/wav"
+                        "mp3" -> "audio/mpeg"
+                        else -> "audio/mp4"
+                    })
                         put("data", Base64.encodeToString(audio.readBytes(), Base64.NO_WRAP))
                     }
                 )

@@ -142,6 +142,7 @@ object SuiteGrants {
         "pm grant com.walker.walkerinfo android.permission.READ_CONTACTS; " +
         "pm grant com.walker.walkerinfo com.walker.walkerclimate.permission.READ_WEATHER; " +
         "appops set com.walker.walkerinfo REQUEST_INSTALL_PACKAGES allow; " +
+        "pm grant com.walker.walkerpkm android.permission.READ_CALL_LOG; " +
         "pm grant com.walker.walkerpkm android.permission.RECORD_AUDIO; " +
         "appops set com.walker.walkerpkm REQUEST_INSTALL_PACKAGES allow"
 }

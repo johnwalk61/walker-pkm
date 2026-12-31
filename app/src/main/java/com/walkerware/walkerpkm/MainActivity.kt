@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.provider.MediaStore
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -167,6 +168,7 @@ class MainActivity : ComponentActivity() {
 
 private sealed interface Screen {
     data object List : Screen
+    data object Import : Screen
     data class Record(val autoStart: Boolean = false) : Screen
     data object Settings : Screen
     data class Detail(val noteId: String) : Screen
@@ -230,6 +232,7 @@ private fun PkmRoot() {
                     Screen.List -> NoteList(
                         notes = notes,
                         onOpen = { screen = Screen.Detail(it.id) },
+                        onImportClick = { screen = Screen.Import },
                         onPullToRecord = { startRecording(autoStart = true) },
                         onArchiveSelected = { selectedNotes, archive ->
                             scope.launch {
@@ -323,6 +326,20 @@ private fun PkmRoot() {
                             screen = Screen.Detail(note.id)
                         }
                     }
+                    Screen.Import -> ImportScreen(
+                        notes = notes,
+                        onBack = { screen = Screen.List },
+                        onImported = { note ->
+                            scope.launch {
+                                val loaded = withContext(Dispatchers.IO) {
+                                    NoteStore.save(context, note)
+                                    NoteStore.loadAll(context)
+                                }
+                                notes = loaded
+                                screen = Screen.Detail(note.id)
+                            }
+                        },
+                    )
                     Screen.Settings -> SettingsScreen(notes.filter { it.deletedAt == 0L })
                     is Screen.Detail -> {
                         val note = notes.firstOrNull { it.id == s.noteId }
@@ -438,6 +455,7 @@ private fun BarItem(icon: ImageVector, label: String, selected: Boolean, onClick
 private fun NoteList(
     notes: List<VoiceNote>,
     onOpen: (VoiceNote) -> Unit,
+    onImportClick: () -> Unit,
     onPullToRecord: () -> Unit,
     onArchiveSelected: (List<VoiceNote>, Boolean) -> Unit,
     onDeleteSelected: (List<VoiceNote>) -> Unit,
@@ -549,6 +567,9 @@ private fun NoteList(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(bottom = 10.dp),
         )
+        TextButton(onClick = onImportClick, modifier = Modifier.padding(bottom = 6.dp)) {
+            Text(stringResource(R.string.import_recordings))
+        }
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
@@ -945,6 +966,281 @@ private fun NoteList(
         )
     }
 }
+
+private data class ImportItem(
+    val uriString: String,
+    val name: String,
+    val dateAddedMs: Long,
+    val durationMs: Long,
+    val sizeBytes: Long,
+    val callLabel: String = "",
+)
+
+@Composable
+private fun ImportScreen(
+    notes: List<VoiceNote>,
+    onBack: () -> Unit,
+    onImported: (VoiceNote) -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var items by remember { mutableStateOf<List<ImportItem>>(emptyList()) }
+    var denied by remember { mutableStateOf(false) }
+    var importingUri by remember { mutableStateOf<String?>(null) }
+    val importedUris = remember(notes) {
+        notes.mapNotNull { it.sourceUri.takeIf { s -> s.isNotEmpty() } }.toSet()
+    }
+    suspend fun loadItems() {
+        items = withContext(Dispatchers.IO) { queryCallRecordings(context) }
+    }
+    val callLogLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) {
+        scope.launch { loadItems() }
+    }
+    val permLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            if (androidx.core.content.ContextCompat.checkSelfPermission(
+                    context, Manifest.permission.READ_CALL_LOG,
+                ) != PackageManager.PERMISSION_GRANTED
+            ) {
+                callLogLauncher.launch(Manifest.permission.READ_CALL_LOG)
+            }
+            scope.launch { loadItems() }
+        } else {
+            denied = true
+        }
+    }
+    LaunchedEffect(Unit) {
+        val needed = android.os.Build.VERSION.SDK_INT >= 33 &&
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                context, Manifest.permission.READ_MEDIA_AUDIO,
+            ) != PackageManager.PERMISSION_GRANTED
+        val callLogNeeded = androidx.core.content.ContextCompat.checkSelfPermission(
+            context, Manifest.permission.READ_CALL_LOG,
+        ) != PackageManager.PERMISSION_GRANTED
+        if (needed) {
+            permLauncher.launch(Manifest.permission.READ_MEDIA_AUDIO)
+        } else if (callLogNeeded) {
+            callLogLauncher.launch(Manifest.permission.READ_CALL_LOG)
+        }
+        loadItems()
+    }
+
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(top = 20.dp, bottom = 4.dp),
+        ) {
+            IconButton(onClick = onBack) { Icon(Icons.Filled.ArrowBack, contentDescription = null) }
+            Text(
+                stringResource(R.string.import_recordings),
+                style = MaterialTheme.typography.headlineSmall,
+            )
+        }
+        Text(
+            stringResource(R.string.import_subtitle),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(bottom = 12.dp),
+        )
+        when {
+            denied -> Text(
+                stringResource(R.string.import_permission_denied),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.error,
+            )
+            items.isEmpty() -> Text(
+                stringResource(R.string.import_empty),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                items(items, key = { it.uriString }) { item ->
+                    val already = item.uriString in importedUris
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = if (already) MaterialTheme.colorScheme.surfaceContainerLow
+                        else MaterialTheme.colorScheme.surfaceContainer,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            Modifier.padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(item.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    "${formatDate(item.dateAddedMs)} · ${formatDuration(item.durationMs)}" +
+                                        formatSize(item.sizeBytes).let { if (it.isNotEmpty()) " · $it" else "" } +
+                                        item.callLabel.let { if (it.isNotEmpty()) " · $it" else "" },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            if (already) {
+                                Text(
+                                    stringResource(R.string.imported_label),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            } else {
+                                FilledTonalButton(
+                                    enabled = importingUri == null,
+                                    onClick = {
+                                        importingUri = item.uriString
+                                        scope.launch {
+                                            val note = withContext(Dispatchers.IO) {
+                                                importRecording(context, item)
+                                            }
+                                            importingUri = null
+                                            if (note != null) onImported(note)
+                                            else Toast.makeText(context, "Import failed", Toast.LENGTH_LONG).show()
+                                        }
+                                    },
+                                ) {
+                                    if (importingUri == item.uriString) {
+                                        CircularProgressIndicator(Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                    }
+                                    Text(stringResource(R.string.import_action))
+                                }
+                            }
+                        }
+                    }
+                }
+                item { Spacer(Modifier.height(8.dp)) }
+            }
+        }
+    }
+}
+
+private fun queryCallRecordings(context: Context): List<ImportItem> {
+    val out = mutableListOf<ImportItem>()
+    val projection = arrayOf(
+        MediaStore.Audio.Media._ID,
+        MediaStore.Audio.Media.DISPLAY_NAME,
+        MediaStore.Audio.Media.DATE_ADDED,
+        MediaStore.Audio.Media.DURATION,
+        MediaStore.Audio.Media.SIZE,
+    )
+    val baseUri = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+    for (folder in listOf("Recordings/Walker Call Answer", "Recordings/AM Call Assistant")) {
+        runCatching {
+            context.contentResolver.query(
+                baseUri,
+                projection,
+                "${MediaStore.Audio.Media.RELATIVE_PATH} LIKE ?",
+                arrayOf("$folder%"),
+                "${MediaStore.Audio.Media.DATE_ADDED} DESC",
+            )?.use { cursor ->
+                val idIdx = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+                val nameIdx = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DISPLAY_NAME)
+                val dateIdx = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_ADDED)
+                val durIdx = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
+                val sizeIdx = cursor.getColumnIndex(MediaStore.Audio.Media.SIZE)
+                while (cursor.moveToNext()) {
+                    val id = cursor.getLong(idIdx)
+                    if (id <= 0) continue
+                    out += ImportItem(
+                        uriString = Uri.withAppendedPath(baseUri, id.toString()).toString(),
+                        name = cursor.getString(nameIdx).orEmpty(),
+                        dateAddedMs = cursor.getLong(dateIdx) * 1000L,
+                        durationMs = cursor.getLong(durIdx),
+                        sizeBytes = if (sizeIdx >= 0) cursor.getLong(sizeIdx) else 0L,
+                    )
+                }
+            }
+        }
+    }
+    val labels = callLogLabels(context, out)
+    return out.map { item ->
+        val label = labels[item.uriString].orEmpty().ifEmpty {
+            when {
+                "_in." in item.name -> "Incoming call"
+                "_out." in item.name -> "Outgoing call"
+                else -> ""
+            }
+        }
+        item.copy(callLabel = label)
+    }.sortedByDescending { it.dateAddedMs }
+}
+
+/**
+ * Best-effort caller identification from the system call log: nearest call
+ * starting within 3 minutes of the recording. Empty when the call-log
+ * permission is denied (the caller then just sees date/direction).
+ */
+private fun callLogLabels(context: Context, items: List<ImportItem>): Map<String, String> {
+    if (items.isEmpty()) return emptyMap()
+    val calls = mutableListOf<Triple<Long, Int, String>>()
+    runCatching {
+        context.contentResolver.query(
+            android.provider.CallLog.Calls.CONTENT_URI,
+            arrayOf(
+                android.provider.CallLog.Calls.NUMBER,
+                android.provider.CallLog.Calls.DATE,
+                android.provider.CallLog.Calls.TYPE,
+                android.provider.CallLog.Calls.CACHED_NAME,
+            ),
+            null,
+            null,
+            "${android.provider.CallLog.Calls.DATE} DESC",
+        )?.use { cursor ->
+            val numIdx = cursor.getColumnIndexOrThrow(android.provider.CallLog.Calls.NUMBER)
+            val dateIdx = cursor.getColumnIndexOrThrow(android.provider.CallLog.Calls.DATE)
+            val typeIdx = cursor.getColumnIndexOrThrow(android.provider.CallLog.Calls.TYPE)
+            val nameIdx = cursor.getColumnIndex(android.provider.CallLog.Calls.CACHED_NAME)
+            while (cursor.moveToNext()) {
+                val number = cursor.getString(numIdx).orEmpty()
+                val date = cursor.getLong(dateIdx)
+                val type = cursor.getInt(typeIdx)
+                val cached = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty() else ""
+                val who = cached.ifBlank { number }
+                if (who.isNotBlank() && date > 0) calls += Triple(date, type, who)
+            }
+        }
+    }
+    if (calls.isEmpty()) return emptyMap()
+    val result = mutableMapOf<String, String>()
+    for (item in items) {
+        val best = calls.minByOrNull { kotlin.math.abs(it.first - item.dateAddedMs) } ?: continue
+        if (kotlin.math.abs(best.first - item.dateAddedMs) > 180_000L) continue
+        val kind = when (best.second) {
+            android.provider.CallLog.Calls.INCOMING_TYPE -> "Incoming"
+            android.provider.CallLog.Calls.OUTGOING_TYPE -> "Outgoing"
+            android.provider.CallLog.Calls.MISSED_TYPE -> "Missed"
+            else -> "Call"
+        }
+        result[item.uriString] = "$kind · ${best.third}"
+    }
+    return result
+}
+
+private fun importRecording(context: Context, item: ImportItem): VoiceNote? = runCatching {
+    val dir = NoteStore.dir(context)
+    val ext = item.name.substringAfterLast('.', "m4a").lowercase().take(5).ifBlank { "m4a" }
+    val audioName = "import_${item.dateAddedMs}.$ext"
+    val target = java.io.File(dir, audioName)
+    context.contentResolver.openInputStream(Uri.parse(item.uriString))?.use { input ->
+        target.outputStream().use { output -> input.copyTo(output) }
+    } ?: return null
+    if (!target.exists() || target.length() == 0L) {
+        target.delete()
+        return null
+    }
+    val stamp = SimpleDateFormat("MMM d, yyyy · HH:mm", Locale.getDefault())
+        .format(Date(item.dateAddedMs))
+    val title = if (item.callLabel.isNotBlank()) "${item.callLabel} · $stamp" else stamp
+    NoteStore.importedNote(
+        sourceUri = item.uriString,
+        audioName = audioName,
+        durationMs = item.durationMs,
+        title = title,
+    )
+}.getOrNull()
 
 @Composable
 private fun RecordScreen(recorder: Recorder, autoStart: Boolean, onSaved: (VoiceNote) -> Unit) {
