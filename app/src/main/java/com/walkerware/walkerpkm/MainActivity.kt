@@ -20,8 +20,11 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -36,6 +39,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
@@ -45,8 +49,10 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
@@ -88,13 +94,19 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -149,7 +161,7 @@ class MainActivity : ComponentActivity() {
 
 private sealed interface Screen {
     data object List : Screen
-    data object Record : Screen
+    data class Record(val autoStart: Boolean = false) : Screen
     data object Settings : Screen
     data class Detail(val noteId: String) : Screen
 }
@@ -169,21 +181,38 @@ private fun PkmRoot() {
     }
     LaunchedEffect(Unit) { reload() }
 
+    val snackbarHostState = remember { androidx.compose.material3.SnackbarHostState() }
+    fun showUndo(message: String, undo: () -> Unit) {
+        scope.launch {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            val result = snackbarHostState.showSnackbar(
+                message = message,
+                actionLabel = context.getString(R.string.undo_action),
+                duration = androidx.compose.material3.SnackbarDuration.Long,
+            )
+            if (result == androidx.compose.material3.SnackbarResult.ActionPerformed) {
+                undo()
+            }
+        }
+    }
+
     val recorder = remember { Recorder(context.applicationContext) }
     var ramp by remember { mutableLongStateOf(0L) }
 
+    var pendingAutoStart by remember { mutableStateOf(false) }
     val micLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) {
-            screen = Screen.Record
+            screen = Screen.Record(pendingAutoStart)
         } else {
             Toast.makeText(context, R.string.mic_permission_needed, Toast.LENGTH_LONG).show()
         }
     }
 
-    fun startRecording() {
+    fun startRecording(autoStart: Boolean = false) {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-            screen = Screen.Record
+            screen = Screen.Record(autoStart)
         } else {
+            pendingAutoStart = autoStart
             micLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
@@ -192,15 +221,103 @@ private fun PkmRoot() {
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
             Box(Modifier.weight(1f)) {
                 when (val s = screen) {
-                    Screen.List -> NoteList(notes = notes, onOpen = { screen = Screen.Detail(it.id) })
-                    Screen.Record -> RecordScreen(recorder) { note ->
+                    Screen.List -> NoteList(
+                        notes = notes,
+                        onOpen = { screen = Screen.Detail(it.id) },
+                        onPullToRecord = { startRecording(autoStart = true) },
+                        onArchiveSelected = { selectedNotes, archive ->
+                            scope.launch {
+                                withContext(Dispatchers.IO) {
+                                    selectedNotes.forEach { n -> n.archived = archive; NoteStore.save(context, n) }
+                                }
+                                reload()
+                                showUndo(
+                                    context.getString(
+                                        if (archive) R.string.archived_toast else R.string.unarchived_toast,
+                                        selectedNotes.size,
+                                    )
+                                ) {
+                                    scope.launch {
+                                        withContext(Dispatchers.IO) {
+                                            selectedNotes.forEach { n -> n.archived = !archive; NoteStore.save(context, n) }
+                                        }
+                                        reload()
+                                    }
+                                }
+                            }
+                        },
+                        onDeleteSelected = { selectedNotes ->
+                            scope.launch {
+                                withContext(Dispatchers.IO) {
+                                    selectedNotes.forEach { n ->
+                                        NoteStore.trash(context, n)
+                                        NoteStore.save(context, n)
+                                    }
+                                }
+                                reload()
+                                showUndo(context.getString(R.string.trashed_toast, selectedNotes.size)) {
+                                    scope.launch {
+                                        withContext(Dispatchers.IO) {
+                                            selectedNotes.forEach { n -> NoteStore.restore(n); NoteStore.save(context, n) }
+                                        }
+                                        reload()
+                                    }
+                                }
+                            }
+                        },
+                        onDeleteForeverSelected = { selectedNotes ->
+                            scope.launch {
+                                withContext(Dispatchers.IO) {
+                                    selectedNotes.forEach { NoteStore.delete(context, it) }
+                                }
+                                reload()
+                            }
+                        },
+                        onRestoreSelected = { selectedNotes ->
+                            scope.launch {
+                                withContext(Dispatchers.IO) {
+                                    selectedNotes.forEach { n ->
+                                        NoteStore.restore(n)
+                                        NoteStore.save(context, n)
+                                    }
+                                }
+                                reload()
+                                showUndo(context.getString(R.string.restored_toast, selectedNotes.size)) {
+                                    scope.launch {
+                                        withContext(Dispatchers.IO) {
+                                            selectedNotes.forEach { n -> NoteStore.trash(context, n); NoteStore.save(context, n) }
+                                        }
+                                        reload()
+                                    }
+                                }
+                            }
+                        },
+                        onDeleteAudioSelected = { selectedNotes ->
+                            scope.launch {
+                                withContext(Dispatchers.IO) {
+                                    selectedNotes.forEach { n ->
+                                        NoteStore.deleteAudioFile(context, n)
+                                        NoteStore.save(context, n)
+                                    }
+                                }
+                                reload()
+                                Toast.makeText(context, context.getString(R.string.audio_deleted_toast, selectedNotes.size), Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                    )
+                    is Screen.Record -> RecordScreen(recorder, autoStart = s.autoStart) { note ->
                         scope.launch {
-                            withContext(Dispatchers.IO) { NoteStore.save(context, note) }
-                            reload()
+                            // Load before navigating, or Detail bounces back to
+                            // List (note not in the old list yet -> fallback).
+                            val loaded = withContext(Dispatchers.IO) {
+                                NoteStore.save(context, note)
+                                NoteStore.loadAll(context)
+                            }
+                            notes = loaded
                             screen = Screen.Detail(note.id)
                         }
                     }
-                    Screen.Settings -> SettingsScreen(notes)
+                    Screen.Settings -> SettingsScreen(notes.filter { it.deletedAt == 0L })
                     is Screen.Detail -> {
                         val note = notes.firstOrNull { it.id == s.noteId }
                         if (note != null) {
@@ -216,9 +333,28 @@ private fun PkmRoot() {
                                 },
                                 onDelete = {
                                     scope.launch {
-                                        withContext(Dispatchers.IO) { NoteStore.delete(context, note) }
+                                        val wasTrashed = note.deletedAt > 0L
+                                        withContext(Dispatchers.IO) {
+                                            if (wasTrashed) {
+                                                NoteStore.delete(context, note)
+                                            } else {
+                                                NoteStore.trash(context, note)
+                                                NoteStore.save(context, note)
+                                            }
+                                        }
                                         reload()
                                         screen = Screen.List
+                                        if (!wasTrashed) {
+                                            showUndo(context.getString(R.string.trashed_toast, 1)) {
+                                                scope.launch {
+                                                    withContext(Dispatchers.IO) {
+                                                        NoteStore.restore(note)
+                                                        NoteStore.save(context, note)
+                                                    }
+                                                    reload()
+                                                }
+                                            }
+                                        }
                                     }
                                 },
                             )
@@ -230,10 +366,10 @@ private fun PkmRoot() {
             }
             BottomBar(
                 screen = screen,
-                recording = screen == Screen.Record,
+                recording = screen is Screen.Record,
                 onList = { screen = Screen.List },
                 onMic = {
-                    if (screen == Screen.Record) {
+                    if (screen is Screen.Record) {
                         // stop handled inside RecordScreen via its own button; mic press ignored there
                     } else {
                         startRecording()
@@ -242,6 +378,10 @@ private fun PkmRoot() {
                 onSettings = { screen = Screen.Settings },
             )
         }
+        androidx.compose.material3.SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier.align(Alignment.BottomCenter).padding(start = 16.dp, end = 16.dp, bottom = 100.dp),
+        )
     }
 }
 
@@ -287,11 +427,54 @@ private fun BarItem(icon: ImageVector, label: String, selected: Boolean, onClick
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun NoteList(notes: List<VoiceNote>, onOpen: (VoiceNote) -> Unit) {
+private fun NoteList(
+    notes: List<VoiceNote>,
+    onOpen: (VoiceNote) -> Unit,
+    onPullToRecord: () -> Unit,
+    onArchiveSelected: (List<VoiceNote>, Boolean) -> Unit,
+    onDeleteSelected: (List<VoiceNote>) -> Unit,
+    onDeleteForeverSelected: (List<VoiceNote>) -> Unit,
+    onRestoreSelected: (List<VoiceNote>) -> Unit,
+    onDeleteAudioSelected: (List<VoiceNote>) -> Unit,
+) {
+    val context = LocalContext.current
+    // Pull-down-to-record: accumulate downward drags while the list is at
+    // the top; past ~90dp, fire once and jump straight into recording.
+    val listState = rememberLazyListState()
+    val onPullState = rememberUpdatedState(onPullToRecord)
+    val pullThresholdPx = with(LocalDensity.current) { 90.dp.toPx() }
+    val pullConnection = remember(listState, pullThresholdPx) {
+        object : NestedScrollConnection {
+            private var accum = 0f
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.Drag && available.y > 0f && !listState.canScrollBackward) {
+                    accum += available.y
+                    if (accum > pullThresholdPx) {
+                        accum = 0f
+                        onPullState.value()
+                    }
+                } else if (available.y < 0f) {
+                    accum = 0f
+                }
+                return Offset.Zero
+            }
+        }
+    }
     var query by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf(com.walkerware.walkerpkm.data.NoteFilter.ALL) }
     var sort by remember { mutableStateOf(com.walkerware.walkerpkm.data.NoteSort.NEWEST) }
+    // Long-press multi-select: ids of selected notes. Non-empty = selection mode.
+    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
+    var swipeDeleteNote by remember { mutableStateOf<VoiceNote?>(null) }
+    val selectionMode = selectedIds.isNotEmpty()
+    fun toggleSelected(id: String) {
+        selectedIds = if (id in selectedIds) selectedIds - id else selectedIds + id
+    }
+    // Changing filter/sort/search drops the selection — it referred to the old view.
+    LaunchedEffect(filter, sort, query) { selectedIds = emptySet() }
     val now = remember(query, filter, sort, notes) { System.currentTimeMillis() }
     val terms = remember(query) { com.walkerware.walkerpkm.data.NoteSearch.termsOf(query) }
     val hits = remember(notes, query, filter, sort, now) {
@@ -306,7 +489,14 @@ private fun NoteList(notes: List<VoiceNote>, onOpen: (VoiceNote) -> Unit) {
             found
         }
     }
-    val totalMs = remember(notes) { notes.sumOf { it.durationMs } }
+    val pool = remember(notes, filter) {
+        when (filter) {
+            com.walkerware.walkerpkm.data.NoteFilter.TRASHED -> notes.filter { it.deletedAt > 0L }
+            com.walkerware.walkerpkm.data.NoteFilter.ARCHIVED -> notes.filter { it.archived && it.deletedAt == 0L }
+            else -> notes.filter { !it.archived && it.deletedAt == 0L }
+        }
+    }
+    val totalMs = remember(pool) { pool.sumOf { it.durationMs } }
 
     // Display rows: optional date-group headers when browsing unfiltered by text.
     val searching = query.isNotBlank()
@@ -339,8 +529,13 @@ private fun NoteList(notes: List<VoiceNote>, onOpen: (VoiceNote) -> Unit) {
             modifier = Modifier.padding(top = 20.dp, bottom = 2.dp),
         )
         Text(
-            stringResource(R.string.notes_count_format, notes.size, formatDuration(totalMs)),
+            stringResource(R.string.notes_count_format, pool.size, formatDuration(totalMs)),
             style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            stringResource(R.string.pull_to_record_hint),
+            style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(bottom = 10.dp),
         )
@@ -412,17 +607,124 @@ private fun NoteList(notes: List<VoiceNote>, onOpen: (VoiceNote) -> Unit) {
                 onClick = { sort = com.walkerware.walkerpkm.data.NoteSort.TITLE },
                 label = { Text(stringResource(R.string.sort_title)) },
             )
+            FilterChip(
+                selected = filter == com.walkerware.walkerpkm.data.NoteFilter.ARCHIVED,
+                onClick = {
+                    filter = if (filter == com.walkerware.walkerpkm.data.NoteFilter.ARCHIVED) {
+                        com.walkerware.walkerpkm.data.NoteFilter.ALL
+                    } else {
+                        com.walkerware.walkerpkm.data.NoteFilter.ARCHIVED
+                    }
+                },
+                label = { Text(stringResource(R.string.search_chip_archived)) },
+            )
+            FilterChip(
+                selected = filter == com.walkerware.walkerpkm.data.NoteFilter.TRASHED,
+                onClick = {
+                    filter = if (filter == com.walkerware.walkerpkm.data.NoteFilter.TRASHED) {
+                        com.walkerware.walkerpkm.data.NoteFilter.ALL
+                    } else {
+                        com.walkerware.walkerpkm.data.NoteFilter.TRASHED
+                    }
+                },
+                label = { Text(stringResource(R.string.search_chip_trash)) },
+            )
+        }
+        if (selectionMode) {
+            val allVisibleSelected = hits.isNotEmpty() && hits.all { it.note.id in selectedIds }
+            val selectedNotes = notes.filter { it.id in selectedIds }
+            val inArchived = filter == com.walkerware.walkerpkm.data.NoteFilter.ARCHIVED
+            val inTrash = filter == com.walkerware.walkerpkm.data.NoteFilter.TRASHED
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.primaryContainer,
+                modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+            ) {
+                Column(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            stringResource(R.string.selection_count, selectedIds.size),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconButton(onClick = { selectedIds = emptySet() }) {
+                            Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.deselect_all), tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                        }
+                    }
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TextButton(onClick = {
+                            selectedIds = if (allVisibleSelected) emptySet()
+                            else hits.map { it.note.id }.toSet()
+                        }) {
+                            Text(
+                                stringResource(if (allVisibleSelected) R.string.deselect_all else R.string.select_all),
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                        }
+                        TextButton(
+                            enabled = selectedNotes.isNotEmpty(),
+                            onClick = {
+                                if (inTrash) onRestoreSelected(selectedNotes)
+                                else onArchiveSelected(selectedNotes, !inArchived)
+                                selectedIds = emptySet()
+                            },
+                        ) {
+                            Icon(
+                                if (inTrash) Icons.Filled.CheckCircle else Icons.Filled.Archive,
+                                contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                stringResource(
+                                    when {
+                                        inTrash -> R.string.restore_action
+                                        inArchived -> R.string.unarchive_action
+                                        else -> R.string.archive_action
+                                    }
+                                ),
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                        }
+                        TextButton(
+                            enabled = selectedNotes.isNotEmpty(),
+                            onClick = { showDeleteConfirm = true },
+                        ) {
+                            Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                stringResource(if (inTrash) R.string.delete_forever else R.string.delete_note),
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                        }
+                    }
+                }
+            }
         }
         if (hits.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(
-                    stringResource(R.string.no_notes_yet),
+                    stringResource(
+                        when (filter) {
+                            com.walkerware.walkerpkm.data.NoteFilter.TRASHED -> R.string.trash_empty
+                            com.walkerware.walkerpkm.data.NoteFilter.ARCHIVED -> R.string.archived_empty
+                            else -> R.string.no_notes_yet
+                        }
+                    ),
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         } else {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.nestedScroll(pullConnection),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 var lastBucket = -1
                 hits.forEachIndexed { index, hit ->
                     val bucket = bucketOf(hit.note.createdAt)
@@ -439,21 +741,82 @@ private fun NoteList(notes: List<VoiceNote>, onOpen: (VoiceNote) -> Unit) {
                     }
                     item(key = hit.note.id) {
                         val note = hit.note
+                        val isSelected = note.id in selectedIds
+                        val inArchivedView = filter == com.walkerware.walkerpkm.data.NoteFilter.ARCHIVED
+                        val dismissState = androidx.compose.material3.rememberSwipeToDismissBoxState(
+                            confirmValueChange = { value ->
+                                when (value) {
+                                    androidx.compose.material3.SwipeToDismissBoxValue.StartToEnd -> {
+                                        swipeDeleteNote = note
+                                        false
+                                    }
+                                    androidx.compose.material3.SwipeToDismissBoxValue.EndToStart -> {
+                                        if (filter == com.walkerware.walkerpkm.data.NoteFilter.TRASHED) {
+                                            onRestoreSelected(listOf(note))
+                                        } else {
+                                            onArchiveSelected(listOf(note), !inArchivedView)
+                                        }
+                                        false
+                                    }
+                                    androidx.compose.material3.SwipeToDismissBoxValue.Settled -> true
+                                }
+                            }
+                        )
+                        androidx.compose.material3.SwipeToDismissBox(
+                            state = dismissState,
+                            backgroundContent = {
+                                val dir = dismissState.dismissDirection
+                                Box(
+                                    Modifier.fillMaxSize().clip(RoundedCornerShape(24.dp))
+                                        .background(
+                                            if (dir == androidx.compose.material3.SwipeToDismissBoxValue.StartToEnd)
+                                                MaterialTheme.colorScheme.errorContainer
+                                            else MaterialTheme.colorScheme.primaryContainer
+                                        )
+                                        .padding(horizontal = 20.dp),
+                                    contentAlignment = if (dir == androidx.compose.material3.SwipeToDismissBoxValue.StartToEnd)
+                                        Alignment.CenterStart
+                                    else Alignment.CenterEnd,
+                                ) {
+                                    if (dir == androidx.compose.material3.SwipeToDismissBoxValue.StartToEnd) {
+                                        Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.delete_note), tint = MaterialTheme.colorScheme.onErrorContainer)
+                                    } else {
+                                        Icon(Icons.Filled.Archive, contentDescription = stringResource(R.string.archive_action), tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
                         Surface(
                             shape = RoundedCornerShape(24.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainer,
-                            modifier = Modifier.fillMaxWidth().clickable { onOpen(note) },
+                            color = if (isSelected) MaterialTheme.colorScheme.primaryContainer
+                            else MaterialTheme.colorScheme.surfaceContainer,
+                            modifier = Modifier.fillMaxWidth()
+                                .then(
+                                    if (isSelected) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(24.dp))
+                                    else Modifier
+                                )
+                                .combinedClickable(
+                                    onClick = {
+                                        if (selectionMode) toggleSelected(note.id) else onOpen(note)
+                                    },
+                                    onLongClick = { toggleSelected(note.id) },
+                                ),
                         ) {
                             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
                                         formatDate(note.createdAt),
                                         style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.primary,
+                                        color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.weight(1f),
                                     )
+                                    if (isSelected) {
+                                        Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                    }
                                     if (note.hasTranscript()) {
-                                        Icon(Icons.Filled.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                                        Icon(Icons.Filled.Check, contentDescription = null, tint = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
                                     }
                                 }
                                 Text(note.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -468,7 +831,7 @@ private fun NoteList(notes: List<VoiceNote>, onOpen: (VoiceNote) -> Unit) {
                                             androidx.compose.ui.text.AnnotatedString(snippetText)
                                         },
                                         style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                     )
@@ -476,9 +839,10 @@ private fun NoteList(notes: List<VoiceNote>, onOpen: (VoiceNote) -> Unit) {
                                 Text(
                                     formatDuration(note.durationMs),
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
+                        }
                         }
                     }
                 }
@@ -486,10 +850,93 @@ private fun NoteList(notes: List<VoiceNote>, onOpen: (VoiceNote) -> Unit) {
             }
         }
     }
+
+    if (showDeleteConfirm) {
+        val selectedNotes = notes.filter { it.id in selectedIds }
+        val inTrashDialog = filter == com.walkerware.walkerpkm.data.NoteFilter.TRASHED
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            title = { Text(stringResource(if (inTrashDialog) R.string.delete_forever else R.string.delete_note)) },
+            text = {
+                Text(
+                    stringResource(
+                        if (inTrashDialog) R.string.delete_forever_confirm else R.string.move_to_trash_confirm,
+                        selectedNotes.size,
+                    )
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showDeleteConfirm = false
+                    if (inTrashDialog) onDeleteForeverSelected(selectedNotes) else onDeleteSelected(selectedNotes)
+                    selectedIds = emptySet()
+                }) {
+                    Text(
+                        stringResource(if (inTrashDialog) R.string.delete_forever else R.string.delete_note),
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            },
+            dismissButton = {
+                Column(horizontalAlignment = Alignment.End) {
+                    if (!inTrashDialog) {
+                        TextButton(onClick = {
+                            showDeleteConfirm = false
+                            val withAudio = selectedNotes.filter { it.hasAudioFile(NoteStore.dir(context)) }
+                            if (withAudio.isNotEmpty()) onDeleteAudioSelected(withAudio)
+                            selectedIds = emptySet()
+                        }) { Text(stringResource(R.string.delete_recordings_only)) }
+                    }
+                    TextButton(onClick = { showDeleteConfirm = false }) { Text(stringResource(android.R.string.cancel)) }
+                }
+            },
+        )
+    }
+
+    val swipeTarget = swipeDeleteNote
+    if (swipeTarget != null) {
+        val inTrashSwipe = filter == com.walkerware.walkerpkm.data.NoteFilter.TRASHED
+        AlertDialog(
+            onDismissRequest = { swipeDeleteNote = null },
+            title = { Text(stringResource(if (inTrashSwipe) R.string.delete_forever else R.string.delete_note)) },
+            text = {
+                Text(
+                    stringResource(
+                        if (inTrashSwipe) R.string.delete_forever_confirm else R.string.move_to_trash_confirm,
+                        1,
+                    )
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    swipeDeleteNote = null
+                    if (inTrashSwipe) onDeleteForeverSelected(listOf(swipeTarget)) else onDeleteSelected(listOf(swipeTarget))
+                }) {
+                    Text(
+                        stringResource(if (inTrashSwipe) R.string.delete_forever else R.string.delete_note),
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            },
+            dismissButton = {
+                Column(horizontalAlignment = Alignment.End) {
+                    if (!inTrashSwipe) {
+                        TextButton(onClick = {
+                            swipeDeleteNote = null
+                            if (swipeTarget.hasAudioFile(NoteStore.dir(context))) {
+                                onDeleteAudioSelected(listOf(swipeTarget))
+                            }
+                        }) { Text(stringResource(R.string.delete_recordings_only)) }
+                    }
+                    TextButton(onClick = { swipeDeleteNote = null }) { Text(stringResource(android.R.string.cancel)) }
+                }
+            },
+        )
+    }
 }
 
 @Composable
-private fun RecordScreen(recorder: Recorder, onSaved: (VoiceNote) -> Unit) {
+private fun RecordScreen(recorder: Recorder, autoStart: Boolean, onSaved: (VoiceNote) -> Unit) {
     val context = LocalContext.current
     val state by recorder.state.collectAsState()
     var started by remember { mutableStateOf(false) }
@@ -500,14 +947,32 @@ private fun RecordScreen(recorder: Recorder, onSaved: (VoiceNote) -> Unit) {
         infiniteRepeatable(tween(700), RepeatMode.Reverse), label = "pulse",
     )
 
+    var startedAtMs by remember { mutableLongStateOf(0L) }
     LaunchedEffect(state.recording) {
         if (state.recording) {
             while (true) {
-                elapsed = recorder.state.value.elapsedMs
+                // Local clock: recorder elapsedMs only advances on dictation
+                // partials, so silence would freeze the on-screen timer.
+                elapsed = if (startedAtMs > 0L) System.currentTimeMillis() - startedAtMs
+                else recorder.state.value.elapsedMs
                 amplitude = recorder.amplitude()
                 delay(120)
             }
         }
+    }
+
+    fun beginRecording() {
+        if (!state.recording) {
+            val file = File(NoteStore.dir(context), "pending.m4a")
+            startedAtMs = System.currentTimeMillis()
+            recorder.start(file)
+            started = true
+        }
+    }
+
+    // Arrived via pull-down on the list: capture immediately, no extra tap.
+    LaunchedEffect(Unit) {
+        if (autoStart) beginRecording()
     }
 
     Column(
@@ -522,13 +987,7 @@ private fun RecordScreen(recorder: Recorder, onSaved: (VoiceNote) -> Unit) {
                 .scale(if (state.recording) pulse else 1f)
                 .clip(CircleShape)
                 .background(if (state.recording) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
-                .clickable {
-                    if (!state.recording) {
-                        val file = File(NoteStore.dir(context), "pending.m4a")
-                        recorder.start(file)
-                        started = true
-                    }
-                },
+                .clickable { beginRecording() },
             contentAlignment = Alignment.Center,
         ) {
             Icon(Icons.Filled.Mic, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(64.dp))
@@ -584,13 +1043,40 @@ private fun DetailScreen(note: VoiceNote, onBack: () -> Unit, onOpenSettings: ()
     var actions by remember(note.id) { mutableStateOf(note.actionItems) }
     var busy by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var confirmDeleteAudio by remember { mutableStateOf(false) }
+    var audioGone by remember(note.id) { mutableStateOf(!note.hasAudioFile(NoteStore.dir(context))) }
     var showRename by remember { mutableStateOf(false) }
     var showKeyPrompt by remember { mutableStateOf(false) }
+    var showNanoPrompt by remember { mutableStateOf(false) }
+    var pendingMode by remember { mutableStateOf(SummarizeMode.AUTO) }
+
+    fun doSummarize(effectiveMode: SummarizeMode) {
+        busy = true
+        scope.launch {
+            val model = prefs.getString("gemini_model", GeminiAi.DEFAULT_MODEL) ?: GeminiAi.DEFAULT_MODEL
+            val result = withContext(Dispatchers.IO) {
+                SummaryEngine.summarize(context, transcript, effectiveMode, apiKey, model)
+            }
+            busy = false
+            if (result != null) {
+                summary = result.summary
+                if (result.actionItems.isNotEmpty()) actions = result.actionItems
+                note.summary = result.summary
+                note.actionItems = actions
+                note.summarySource = result.source
+                onChanged()
+            } else {
+                Toast.makeText(context, R.string.summarize_failed, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
 
     val player = remember(note.id) {
         ExoPlayer.Builder(context).build().apply {
-            setMediaItem(MediaItem.fromUri(note.audioFile(NoteStore.dir(context)).toUri()))
-            prepare()
+            if (!audioGone) {
+                setMediaItem(MediaItem.fromUri(note.audioFile(NoteStore.dir(context)).toUri()))
+                prepare()
+            }
         }
     }
     DisposableEffect(player) { onDispose { player.release() } }
@@ -614,7 +1100,24 @@ private fun DetailScreen(note: VoiceNote, onBack: () -> Unit, onOpenSettings: ()
             IconButton(onClick = { showRename = true }) { Icon(Icons.Filled.Edit, contentDescription = stringResource(R.string.rename)) }
         }
         Text(formatDateTime(note.createdAt), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (note.deletedAt > 0L) {
+            Text(
+                stringResource(R.string.trash_banner, formatDateTime(note.deletedAt)),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
 
+        if (audioGone) {
+            Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    stringResource(R.string.recording_deleted),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(16.dp),
+                )
+            }
+        } else {
         Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
             Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = {
@@ -634,6 +1137,7 @@ private fun DetailScreen(note: VoiceNote, onBack: () -> Unit, onOpenSettings: ()
                 )
                 Text(formatDuration(position), style = MaterialTheme.typography.labelMedium)
             }
+        }
         }
 
         if (transcript.isBlank()) {
@@ -678,6 +1182,7 @@ private fun DetailScreen(note: VoiceNote, onBack: () -> Unit, onOpenSettings: ()
             }
         }
 
+        if (!audioGone) {
         FilledTonalButton(
             enabled = !busy,
             onClick = {
@@ -721,6 +1226,7 @@ private fun DetailScreen(note: VoiceNote, onBack: () -> Unit, onOpenSettings: ()
         }
         if (apiKey.isBlank()) {
             Text(stringResource(R.string.need_gemini_key), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         }
 
         Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
@@ -766,24 +1272,15 @@ private fun DetailScreen(note: VoiceNote, onBack: () -> Unit, onOpenSettings: ()
                 FilledTonalButton(
                     enabled = !busy && transcript.isNotBlank(),
                     onClick = {
-                        busy = true
-                        scope.launch {
-                            val mode = runCatching { SummarizeMode.valueOf(prefs.getString("summarize_mode", "AUTO") ?: "AUTO") }.getOrDefault(SummarizeMode.AUTO)
-                            val model = prefs.getString("gemini_model", GeminiAi.DEFAULT_MODEL) ?: GeminiAi.DEFAULT_MODEL
-                            val result = withContext(Dispatchers.IO) {
-                                SummaryEngine.summarize(context, transcript, mode, apiKey, model)
-                            }
-                            busy = false
-                            if (result != null) {
-                                summary = result.summary
-                                if (result.actionItems.isNotEmpty()) actions = result.actionItems
-                                note.summary = result.summary
-                                note.actionItems = actions
-                                note.summarySource = result.source
-                                onChanged()
-                            } else {
-                                Toast.makeText(context, R.string.summarize_failed, Toast.LENGTH_LONG).show()
-                            }
+                        val mode = runCatching { SummarizeMode.valueOf(prefs.getString("summarize_mode", "AUTO") ?: "AUTO") }.getOrDefault(SummarizeMode.AUTO)
+                        if (apiKey.isBlank() &&
+                            (mode == SummarizeMode.AUTO || mode == SummarizeMode.CLOUD) &&
+                            !prefs.getBoolean("nano_prompt_dismissed", false)
+                        ) {
+                            pendingMode = mode
+                            showNanoPrompt = true
+                        } else {
+                            doSummarize(mode)
                         }
                     },
                     modifier = Modifier.fillMaxWidth(),
@@ -795,10 +1292,18 @@ private fun DetailScreen(note: VoiceNote, onBack: () -> Unit, onOpenSettings: ()
             }
         }
 
+        if (!audioGone && note.deletedAt == 0L) {
+            FilledTonalButton(onClick = { confirmDeleteAudio = true }, modifier = Modifier.fillMaxWidth()) {
+                Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(stringResource(R.string.delete_recording))
+            }
+        }
+
         FilledTonalButton(onClick = { confirmDelete = true }, modifier = Modifier.fillMaxWidth()) {
             Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
-            Text(stringResource(R.string.delete_note))
+            Text(stringResource(if (note.deletedAt > 0L) R.string.delete_forever else R.string.delete_note))
         }
         Spacer(Modifier.height(24.dp))
     }
@@ -824,14 +1329,68 @@ private fun DetailScreen(note: VoiceNote, onBack: () -> Unit, onOpenSettings: ()
     }
 
     if (confirmDelete) {
+        val isTrashed = note.deletedAt > 0L
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
-            title = { Text(stringResource(R.string.delete_note)) },
-            text = { Text(stringResource(R.string.delete_confirm)) },
+            title = { Text(stringResource(if (isTrashed) R.string.delete_forever else R.string.delete_note)) },
+            text = { Text(stringResource(if (isTrashed) R.string.delete_forever_one_confirm else R.string.delete_confirm)) },
             confirmButton = {
-                TextButton(onClick = { confirmDelete = false; onDelete() }) { Text(stringResource(R.string.delete_note)) }
+                TextButton(onClick = { confirmDelete = false; onDelete() }) {
+                    Text(stringResource(if (isTrashed) R.string.delete_forever else R.string.delete_note))
+                }
             },
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text(stringResource(android.R.string.cancel)) } },
+        )
+    }
+
+    if (confirmDeleteAudio) {
+        AlertDialog(
+            onDismissRequest = { confirmDeleteAudio = false },
+            title = { Text(stringResource(R.string.delete_recording)) },
+            text = { Text(stringResource(R.string.delete_recording_confirm)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDeleteAudio = false
+                    scope.launch {
+                        withContext(Dispatchers.IO) {
+                            NoteStore.deleteAudioFile(context, note)
+                            NoteStore.save(context, note)
+                        }
+                        audioGone = true
+                        Toast.makeText(context, context.getString(R.string.audio_deleted_toast, 1), Toast.LENGTH_SHORT).show()
+                        onChanged()
+                    }
+                }) { Text(stringResource(R.string.delete_recording)) }
+            },
+            dismissButton = { TextButton(onClick = { confirmDeleteAudio = false }) { Text(stringResource(android.R.string.cancel)) } },
+        )
+    }
+
+    if (showNanoPrompt) {
+        AlertDialog(
+            onDismissRequest = {
+                showNanoPrompt = false
+                prefs.edit().putBoolean("nano_prompt_dismissed", true).apply()
+            },
+            title = { Text(stringResource(R.string.nano_prompt_title)) },
+            text = { Text(stringResource(R.string.nano_prompt_text)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    showNanoPrompt = false
+                    prefs.edit()
+                        .putString("summarize_mode", "NANO")
+                        .putBoolean("nano_prompt_dismissed", true)
+                        .apply()
+                    doSummarize(SummarizeMode.NANO)
+                }) { Text(stringResource(R.string.nano_prompt_switch)) }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showNanoPrompt = false
+                    prefs.edit().putBoolean("nano_prompt_dismissed", true).apply()
+                    doSummarize(pendingMode)
+                }) { Text(stringResource(R.string.nano_prompt_keep)) }
+            },
         )
     }
 
@@ -857,6 +1416,8 @@ private fun SettingsScreen(notes: List<VoiceNote>) {
     val scope = rememberCoroutineScope()
     val prefs = remember { context.getSharedPreferences("pkm_settings", Context.MODE_PRIVATE) }
     var keyDraft by remember { mutableStateOf(prefs.getString("gemini_key", "").orEmpty()) }
+    var modelDraft by remember { mutableStateOf(prefs.getString("gemini_model", GeminiAi.DEFAULT_MODEL) ?: GeminiAi.DEFAULT_MODEL) }
+    var detecting by remember { mutableStateOf(false) }
     var mode by remember { mutableStateOf(runCatching { SummarizeMode.valueOf(prefs.getString("summarize_mode", "AUTO") ?: "AUTO") }.getOrDefault(SummarizeMode.AUTO)) }
     var nanoStatus by remember { mutableStateOf<NanoStatus?>(null) }
     var checking by remember { mutableStateOf(false) }
@@ -883,8 +1444,48 @@ private fun SettingsScreen(notes: List<VoiceNote>) {
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
+                OutlinedTextField(
+                    value = modelDraft,
+                    onValueChange = { modelDraft = it },
+                    label = { Text(stringResource(R.string.gemini_model_label)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(stringResource(R.string.gemini_model_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                OutlinedButton(
+                    enabled = !detecting,
+                    onClick = {
+                        val key = keyDraft.trim().ifBlank { prefs.getString("gemini_key", "").orEmpty() }
+                        if (key.isBlank()) {
+                            Toast.makeText(context, R.string.need_gemini_key, Toast.LENGTH_LONG).show()
+                            return@OutlinedButton
+                        }
+                        detecting = true
+                        scope.launch {
+                            val found = runCatching { GeminiAi.detectLatestFlashModel(key) }.getOrNull()
+                            detecting = false
+                            if (!found.isNullOrBlank()) {
+                                modelDraft = found
+                                prefs.edit().putString("gemini_model", found).apply()
+                                Toast.makeText(context, context.getString(R.string.detect_model_done, found), Toast.LENGTH_SHORT).show()
+                            } else {
+                                Toast.makeText(context, R.string.detect_model_failed, Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    if (detecting) CircularProgressIndicator(Modifier.size(16.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(stringResource(R.string.detect_model))
+                }
                 Button(onClick = {
-                    prefs.edit().putString("gemini_key", keyDraft.trim()).apply()
+                    val model = modelDraft.trim().ifBlank { GeminiAi.DEFAULT_MODEL }
+                    modelDraft = model
+                    prefs.edit()
+                        .putString("gemini_key", keyDraft.trim())
+                        .putString("gemini_model", model)
+                        .apply()
                     Toast.makeText(context, R.string.saved, Toast.LENGTH_SHORT).show()
                 }) { Text(stringResource(R.string.save)) }
             }
@@ -1105,7 +1706,7 @@ private fun formatDuration(ms: Long): String {
 }
 
 private fun formatDate(millis: Long): String =
-    SimpleDateFormat("EEE, MMM d", Locale.getDefault()).format(Date(millis))
+    SimpleDateFormat("EEE, MMM d · HH:mm", Locale.getDefault()).format(Date(millis))
 
 private fun formatDateTime(millis: Long): String =
     SimpleDateFormat("EEE, MMM d, yyyy · HH:mm", Locale.getDefault()).format(Date(millis))

@@ -7,7 +7,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 
-enum class NoteFilter { ALL, LAST_7_DAYS, TRANSCRIBED, SUMMARIZED }
+enum class NoteFilter { ALL, LAST_7_DAYS, TRANSCRIBED, SUMMARIZED, ARCHIVED, TRASHED }
 
 enum class NoteSort { NEWEST, OLDEST, TITLE }
 
@@ -34,11 +34,20 @@ object NoteSearch {
         return count
     }
 
-    private fun passesFilter(note: VoiceNote, filter: NoteFilter, now: Long): Boolean = when (filter) {
-        NoteFilter.ALL -> true
-        NoteFilter.LAST_7_DAYS -> note.createdAt >= now - 7 * 24 * 60 * 60_000L
-        NoteFilter.TRANSCRIBED -> note.hasTranscript()
-        NoteFilter.SUMMARIZED -> note.hasSummary()
+    private fun passesFilter(note: VoiceNote, filter: NoteFilter, now: Long): Boolean {
+        // Trashed notes hide everywhere except Trash; archived hide from
+        // normal filters and show only under Archived.
+        if (filter == NoteFilter.TRASHED) return note.deletedAt > 0L
+        if (note.deletedAt > 0L) return false
+        if (filter == NoteFilter.ARCHIVED) return note.archived
+        if (note.archived) return false
+        return when (filter) {
+            NoteFilter.ALL -> true
+            NoteFilter.LAST_7_DAYS -> note.createdAt >= now - 7 * 24 * 60 * 60_000L
+            NoteFilter.TRANSCRIBED -> note.hasTranscript()
+            NoteFilter.SUMMARIZED -> note.hasSummary()
+            NoteFilter.ARCHIVED, NoteFilter.TRASHED -> false // handled above
+        }
     }
 
     fun search(notes: List<VoiceNote>, query: String, filter: NoteFilter, now: Long): List<SearchHit> {

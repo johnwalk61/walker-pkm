@@ -160,6 +160,60 @@ object GeminiAi {
         val items = json.optJSONArray("action_items")
         json.optString("summary") to if (items == null) emptyList() else List(items.length()) { items.optString(it) }
     }
+
+    /**
+     * Queries the live models list and picks the newest text-capable Flash
+     * model (the free tier line). Prefers flash-lite on a version tie — lite
+     * survived the last deprecation round when base flash did not.
+     */
+    suspend fun detectLatestFlashModel(apiKey: String): String? = withContext(Dispatchers.IO) {
+        val conn = URL("https://generativelanguage.googleapis.com/v1beta/models?key=$apiKey&pageSize=200")
+            .openConnection() as HttpURLConnection
+        conn.requestMethod = "GET"
+        val code = conn.responseCode
+        val text = (if (code in 200..299) conn.inputStream else conn.errorStream)
+            ?.use { it.readBytes().decodeToString() } ?: ""
+        check(code in 200..299) { "Gemini HTTP $code: ${text.take(200)}" }
+        pickLatestFlashModel(JSONObject(text))
+    }
+
+    fun pickLatestFlashModel(listJson: JSONObject): String? {
+        val arr = listJson.optJSONArray("models") ?: return null
+        val candidates = mutableListOf<String>()
+        for (i in 0 until arr.length()) {
+            val m = arr.optJSONObject(i) ?: continue
+            val name = m.optString("name").removePrefix("models/")
+            if (name.isBlank()) continue
+            val methods = m.optJSONArray("supportedGenerationMethods")
+            val supportsGen = methods != null &&
+                (0 until methods.length()).any { methods.optString(it) == "generateContent" }
+            if (!supportsGen) continue
+            if (!name.contains("flash")) continue
+            if (name.contains("image") || name.contains("tts") || name.contains("audio") ||
+                name.contains("embedding") || name.contains("computer-use") || name.contains("robotics")
+            ) continue
+            candidates += name
+        }
+        return candidates.maxWithOrNull { a, b ->
+            val va = versionKey(a)
+            val vb = versionKey(b)
+            var cmp = 0
+            for (i in 0 until maxOf(va.size, vb.size)) {
+                cmp = (if (i < va.size) va[i] else 0).compareTo(if (i < vb.size) vb[i] else 0)
+                if (cmp != 0) break
+            }
+            if (cmp == 0) {
+                val liteA = if (a.contains("flash-lite")) 1 else 0
+                val liteB = if (b.contains("flash-lite")) 1 else 0
+                cmp = liteA.compareTo(liteB)
+            }
+            cmp
+        }
+    }
+
+    private fun versionKey(name: String): List<Int> =
+        name.removePrefix("gemini-").split('-').firstOrNull()?.split('.')?.mapNotNull { it.toIntOrNull() }
+            ?: emptyList()
 }
 
 object SummaryEngine {

@@ -17,8 +17,13 @@ data class VoiceNote(
     var actionItems: List<String> = emptyList(),
     var transcriptSource: String = "",
     var summarySource: String = "",
+    var archived: Boolean = false,
+    var audioDeleted: Boolean = false,
+    /** 0 = not trashed; otherwise the trash timestamp (purged after 3 days). */
+    var deletedAt: Long = 0L,
 ) {
     fun audioFile(dir: File): File = File(dir, audioName)
+    fun hasAudioFile(dir: File): Boolean = !audioDeleted && audioFile(dir).exists()
     fun hasTranscript(): Boolean = transcript.isNotBlank()
     fun hasSummary(): Boolean = summary.isNotBlank()
 }
@@ -26,13 +31,24 @@ data class VoiceNote(
 object NoteStore {
     fun dir(context: Context): File = File(context.filesDir, "notes").apply { mkdirs() }
 
+    /** How long trashed notes survive before permanent purge. */
+    const val TRASH_RETENTION_MS = 3L * 24 * 60 * 60_000L
+
     fun loadAll(context: Context): List<VoiceNote> {
         val d = dir(context)
         val files = d.listFiles { f -> f.name.endsWith(".json") } ?: return emptyList()
-        return files.mapNotNull { f ->
+        // Notes are kept even if their audio was deleted (text-only notes).
+        val parsed = files.mapNotNull { f ->
             runCatching { fromJson(JSONObject(f.readText())) }.getOrNull()
-        }.filter { File(d, it.audioName).exists() }
-            .sortedByDescending { it.createdAt }
+        }
+        // Purge trash older than the retention window (files + metadata).
+        val now = System.currentTimeMillis()
+        val expired = parsed.filter { it.deletedAt > 0L && now - it.deletedAt > TRASH_RETENTION_MS }
+        expired.forEach { n ->
+            runCatching { File(d, n.audioName).delete() }
+            runCatching { File(d, "${n.id}.json").delete() }
+        }
+        return parsed.filter { it !in expired }.sortedByDescending { it.createdAt }
     }
 
     fun save(context: Context, note: VoiceNote) {
@@ -45,6 +61,22 @@ object NoteStore {
         val d = dir(context)
         runCatching { File(d, note.audioName).delete() }
         runCatching { File(d, "${note.id}.json").delete() }
+    }
+
+    /** Soft-delete to trash (keeps audio + metadata for restore). Caller saves. */
+    fun trash(context: Context, note: VoiceNote) {
+        note.deletedAt = System.currentTimeMillis()
+    }
+
+    /** Undo trash. Caller saves. */
+    fun restore(note: VoiceNote) {
+        note.deletedAt = 0L
+    }
+
+    /** Deletes just the audio file; the note (transcript/summary) is kept. Caller saves. */
+    fun deleteAudioFile(context: Context, note: VoiceNote) {
+        runCatching { File(dir(context), note.audioName).delete() }
+        note.audioDeleted = true
     }
 
     fun newNote(context: Context, durationMs: Long, transcript: String): VoiceNote {
@@ -81,6 +113,9 @@ object NoteStore {
         put("actionItems", JSONArray(note.actionItems))
         put("transcriptSource", note.transcriptSource)
         put("summarySource", note.summarySource)
+        put("archived", note.archived)
+        put("audioDeleted", note.audioDeleted)
+        put("deletedAt", note.deletedAt)
     }
 
     private fun fromJson(o: JSONObject): VoiceNote {
@@ -97,6 +132,9 @@ object NoteStore {
             actionItems = actions,
             transcriptSource = o.optString("transcriptSource"),
             summarySource = o.optString("summarySource"),
+            archived = o.optBoolean("archived", false),
+            audioDeleted = o.optBoolean("audioDeleted", false),
+            deletedAt = o.optLong("deletedAt", 0L),
         )
     }
 }
