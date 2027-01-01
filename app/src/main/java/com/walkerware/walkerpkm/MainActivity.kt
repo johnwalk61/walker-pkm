@@ -79,6 +79,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -194,6 +195,12 @@ private fun PkmRoot() {
     // objects, which can make a reloaded list EQUAL to the previous one,
     // defeating remember(notes) keys below (deleted rows stayed visible).
     var reloadTick by remember { mutableIntStateOf(0) }
+    var seasonalOn by remember {
+        mutableStateOf(
+            context.getSharedPreferences("pkm_settings", Context.MODE_PRIVATE)
+                .getBoolean("seasonal_overlay", true)
+        )
+    }
 
     fun reload() {
         scope.launch {
@@ -370,7 +377,15 @@ private fun PkmRoot() {
                             },
                         )
                     }
-                    Screen.Settings -> SettingsScreen(notes.filter { it.deletedAt == 0L })
+                    Screen.Settings -> SettingsScreen(
+                        notes.filter { it.deletedAt == 0L },
+                        seasonalOn = seasonalOn,
+                        onSeasonalChange = { on ->
+                            seasonalOn = on
+                            context.getSharedPreferences("pkm_settings", Context.MODE_PRIVATE)
+                                .edit().putBoolean("seasonal_overlay", on).apply()
+                        },
+                    )
                     is Screen.Detail -> {
                         val note = notes.firstOrNull { it.id == s.noteId }
                         if (note != null) {
@@ -440,6 +455,9 @@ private fun PkmRoot() {
                 onCalls = { screen = Screen.Calls },
                 onSettings = { screen = Screen.Settings },
             )
+        }
+        if (seasonalOn) {
+            SeasonalOverlay()
         }
         androidx.compose.material3.SnackbarHost(
             hostState = snackbarHostState,
@@ -1717,7 +1735,7 @@ private fun DetailScreen(note: VoiceNote, onBack: () -> Unit, onOpenSettings: ()
             Text(stringResource(R.string.no_transcript_yet), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else {
             Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(stringResource(R.string.transcript), style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                         if (note.transcriptSource.isNotBlank()) {
@@ -1764,12 +1782,12 @@ private fun DetailScreen(note: VoiceNote, onBack: () -> Unit, onOpenSettings: ()
         }
 
         if (!audioGone) {
-        FilledTonalButton(
+        Button(
             enabled = !busy && transcript.isBlank(),
             onClick = {
                 if (apiKey.isBlank()) {
                     showKeyPrompt = true
-                    return@FilledTonalButton
+                    return@Button
                 }
                 busy = true
                 scope.launch {
@@ -1811,7 +1829,7 @@ private fun DetailScreen(note: VoiceNote, onBack: () -> Unit, onOpenSettings: ()
         }
 
         Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(stringResource(R.string.summary), style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                     if (note.summarySource.isNotBlank()) {
@@ -1870,7 +1888,7 @@ private fun DetailScreen(note: VoiceNote, onBack: () -> Unit, onOpenSettings: ()
                         }
                     }
                 }
-                FilledTonalButton(
+                Button(
                     enabled = !busy && transcript.isNotBlank() && summary.isBlank(),
                     onClick = {
                         val mode = runCatching { SummarizeMode.valueOf(prefs.getString("summarize_mode", "AUTO") ?: "AUTO") }.getOrDefault(SummarizeMode.AUTO)
@@ -2185,7 +2203,7 @@ private fun CallDetailScreen(item: ImportItem, onBack: () -> Unit, onOpenSetting
             Text(stringResource(R.string.no_transcript_yet), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else {
             Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(stringResource(R.string.transcript), style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                         if (transcriptSource.isNotBlank()) {
@@ -2231,12 +2249,12 @@ private fun CallDetailScreen(item: ImportItem, onBack: () -> Unit, onOpenSetting
             }
         }
 
-        FilledTonalButton(
+        Button(
             enabled = !busy && transcript.isBlank(),
             onClick = {
                 if (apiKey.isBlank()) {
                     showKeyPrompt = true
-                    return@FilledTonalButton
+                    return@Button
                 }
                 busy = true
                 scope.launch {
@@ -2282,7 +2300,7 @@ private fun CallDetailScreen(item: ImportItem, onBack: () -> Unit, onOpenSetting
         }
 
         Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(stringResource(R.string.summary), style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                     if (summarySource.isNotBlank()) {
@@ -2341,7 +2359,7 @@ private fun CallDetailScreen(item: ImportItem, onBack: () -> Unit, onOpenSetting
                         }
                     }
                 }
-                FilledTonalButton(
+                Button(
                     enabled = !busy && transcript.isNotBlank() && summary.isBlank(),
                     onClick = {
                         val mode = runCatching { SummarizeMode.valueOf(prefs.getString("summarize_mode", "AUTO") ?: "AUTO") }.getOrDefault(SummarizeMode.AUTO)
@@ -2488,7 +2506,11 @@ private fun derivedCallTitle(item: ImportItem): String {
 
 
 @Composable
-private fun SettingsScreen(notes: List<VoiceNote>) {
+private fun SettingsScreen(
+    notes: List<VoiceNote>,
+    seasonalOn: Boolean,
+    onSeasonalChange: (Boolean) -> Unit,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val prefs = remember { context.getSharedPreferences("pkm_settings", Context.MODE_PRIVATE) }
@@ -2700,6 +2722,23 @@ private fun SettingsScreen(notes: List<VoiceNote>) {
             modifier = Modifier.fillMaxWidth(),
         ) { Text("Grant all permissions (suite)") }
 
+        Surface(shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
+            Row(
+                Modifier.padding(20.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(stringResource(R.string.seasonal_overlay), style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        stringResource(R.string.seasonal_overlay_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(checked = seasonalOn, onCheckedChange = onSeasonalChange)
+            }
+        }
+
         AboutCard()
 
         OutlinedButton(
@@ -2787,8 +2826,9 @@ private fun AboutCard() {
         "Walker PKM is really ${synonyms.random()}"
     }
     Surface(shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Walker PKM v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.headlineSmall)
+            Text("Personal Knowledge Manager — your second brain", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(tagline, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             androidx.compose.foundation.Image(
                 painter = painterResource(R.drawable.avatar),

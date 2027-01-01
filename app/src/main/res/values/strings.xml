@@ -52,6 +52,8 @@
     <string name="move_to_trash_confirm">Move %1$d notes to trash? They stay recoverable for 3 days, then are purged.</string>
     <string name="delete_forever">Delete forever</string>
         <string name="empty_trash">Empty trash</string>
+        <string name="seasonal_overlay">Seasonal overlay</string>
+    <string name="seasonal_overlay_hint">Falling snow, petals, sun motes or leaves by season, drifting over the app background.</string>
     <string name="delete_forever_confirm">Delete %1$d notes forever? This cannot be undone.</string>
     <string name="delete_forever_one_confirm">Delete this note forever? This cannot be undone.</string>
     <string name="restore_action">Restore</string>
