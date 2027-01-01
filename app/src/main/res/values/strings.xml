@@ -37,7 +37,8 @@
     <string name="gemini_model_hint">Prepopulated with the current default — change it if Google deprecates this model (a 404 means it moved). Saved with the API key above.</string>
     <string name="delete_recording">Delete recording</string>
     <string name="delete_recording_confirm">Delete the audio recording? The transcript, summary and action items are kept.</string>
-    <string name="calls_remove_from_list">Remove from Calls</string>
+        <string name="calls_delete_confirm">Delete this recording? This cannot be undone.</string>
+<string name="calls_remove_from_list">Remove from Calls</string>
     <string name="calls_remove_confirm">Remove this call from the Calls list? The recording itself stays in Walker Call Answer.</string>
     <string name="calls_recording_deleted">Recording deleted</string>
     <string name="calls_delete_failed">Could not delete the recording</string>
@@ -50,6 +51,7 @@
     <string name="trash_empty">Trash is empty — deleted notes stay here for 3 days.</string>
     <string name="move_to_trash_confirm">Move %1$d notes to trash? They stay recoverable for 3 days, then are purged.</string>
     <string name="delete_forever">Delete forever</string>
+        <string name="empty_trash">Empty trash</string>
     <string name="delete_forever_confirm">Delete %1$d notes forever? This cannot be undone.</string>
     <string name="delete_forever_one_confirm">Delete this note forever? This cannot be undone.</string>
     <string name="restore_action">Restore</string>

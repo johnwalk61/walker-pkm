@@ -13,7 +13,11 @@ import android.os.Bundle
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.RepeatMode
@@ -95,6 +99,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -175,7 +180,7 @@ private sealed interface Screen {
     data class Record(val autoStart: Boolean = false) : Screen
     data object Settings : Screen
     data class Detail(val noteId: String) : Screen
-    data class CallDetail(val item: ImportItem) : Screen
+    data class CallDetail(val item: ImportItem, val items: kotlin.collections.List<ImportItem>) : Screen
 }
 
 @Composable
@@ -185,10 +190,16 @@ private fun PkmRoot() {
     var screen by remember { mutableStateOf<Screen>(Screen.List) }
     var notes by remember { mutableStateOf<List<VoiceNote>>(emptyList()) }
 
+    // Bumped on every reload: trash/archive mutate the live VoiceNote
+    // objects, which can make a reloaded list EQUAL to the previous one,
+    // defeating remember(notes) keys below (deleted rows stayed visible).
+    var reloadTick by remember { mutableIntStateOf(0) }
+
     fun reload() {
         scope.launch {
             val loaded = withContext(Dispatchers.IO) { NoteStore.loadAll(context) }
             notes = loaded
+            reloadTick++
         }
     }
     LaunchedEffect(Unit) { reload() }
@@ -232,9 +243,19 @@ private fun PkmRoot() {
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
             Box(Modifier.weight(1f)) {
+                BackHandler(enabled = screen !is Screen.List) {
+                    screen = when (screen) {
+                        is Screen.CallDetail -> Screen.Calls
+                        Screen.Calls, Screen.Settings -> Screen.List
+                        is Screen.Detail -> Screen.List
+                        is Screen.Record -> Screen.List
+                        else -> Screen.List
+                    }
+                }
                 when (val s = screen) {
                     Screen.List -> NoteList(
                         notes = notes,
+                        refreshTick = reloadTick,
                         onOpen = { screen = Screen.Detail(it.id) },
                         onPullToRecord = { startRecording(autoStart = true) },
                         onArchiveSelected = { selectedNotes, archive ->
@@ -332,20 +353,39 @@ private fun PkmRoot() {
                     Screen.Calls -> CallsScreen(
                         notes = notes,
                         onBack = { screen = Screen.List },
-                        onOpenCall = { item -> screen = Screen.CallDetail(item) },
+                        onOpenCall = { item, all -> screen = Screen.CallDetail(item, all) },
+                        onShowUndo = { message, undo -> showUndo(message, undo) },
                     )
-                    is Screen.CallDetail -> CallDetailScreen(
-                        item = s.item,
-                        onBack = { screen = Screen.Calls },
-                        onOpenSettings = { screen = Screen.Settings },
-                    )
+                    is Screen.CallDetail -> {
+                        val callIndex = s.items.indexOfFirst { it.uriString == s.item.uriString }
+                        CallDetailScreen(
+                            item = s.item,
+                            onBack = { screen = Screen.Calls },
+                            onOpenSettings = { screen = Screen.Settings },
+                            onPrevious = {
+                                s.items.getOrNull(callIndex - 1)?.let { screen = Screen.CallDetail(it, s.items) }
+                            },
+                            onNext = {
+                                s.items.getOrNull(callIndex + 1)?.let { screen = Screen.CallDetail(it, s.items) }
+                            },
+                        )
+                    }
                     Screen.Settings -> SettingsScreen(notes.filter { it.deletedAt == 0L })
                     is Screen.Detail -> {
                         val note = notes.firstOrNull { it.id == s.noteId }
                         if (note != null) {
+                            val visibleNotes = notes.filter { it.deletedAt == 0L }
+                                .sortedByDescending { it.createdAt }
+                            val noteIndex = visibleNotes.indexOfFirst { it.id == s.noteId }
                             DetailScreen(
                                 note = note,
                                 onBack = { screen = Screen.List },
+                                onPrevious = {
+                                    visibleNotes.getOrNull(noteIndex - 1)?.let { screen = Screen.Detail(it.id) }
+                                },
+                                onNext = {
+                                    visibleNotes.getOrNull(noteIndex + 1)?.let { screen = Screen.Detail(it.id) }
+                                },
                                 onOpenSettings = { screen = Screen.Settings },
                                 onChanged = {
                                     scope.launch {
@@ -455,6 +495,7 @@ private fun BarItem(icon: ImageVector, label: String, selected: Boolean, onClick
 @Composable
 private fun NoteList(
     notes: List<VoiceNote>,
+    refreshTick: Int = 0,
     onOpen: (VoiceNote) -> Unit,
     onPullToRecord: () -> Unit,
     onArchiveSelected: (List<VoiceNote>, Boolean) -> Unit,
@@ -493,6 +534,7 @@ private fun NoteList(
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var swipeDeleteNote by remember { mutableStateOf<VoiceNote?>(null) }
+    var confirmEmptyTrash by remember { mutableStateOf(false) }
     val selectionMode = selectedIds.isNotEmpty()
     fun toggleSelected(id: String) {
         selectedIds = if (id in selectedIds) selectedIds - id else selectedIds + id
@@ -501,7 +543,7 @@ private fun NoteList(
     LaunchedEffect(filter, sort, query) { selectedIds = emptySet() }
     val now = remember(query, filter, sort, notes) { System.currentTimeMillis() }
     val terms = remember(query) { com.walkerware.walkerpkm.data.NoteSearch.termsOf(query) }
-    val hits = remember(notes, query, filter, sort, now) {
+    val hits = remember(notes, refreshTick, query, filter, sort, now) {
         val found = com.walkerware.walkerpkm.data.NoteSearch.search(notes, query, filter, now)
         if (query.isBlank()) {
             val sortedNotes = com.walkerware.walkerpkm.data.NoteSearch.sorted(
@@ -513,7 +555,7 @@ private fun NoteList(
             found
         }
     }
-    val pool = remember(notes, filter) {
+    val pool = remember(notes, refreshTick, filter) {
         when (filter) {
             com.walkerware.walkerpkm.data.NoteFilter.TRASHED -> notes.filter { it.deletedAt > 0L }
             com.walkerware.walkerpkm.data.NoteFilter.ARCHIVED -> notes.filter { it.archived && it.deletedAt == 0L }
@@ -521,7 +563,7 @@ private fun NoteList(
         }
     }
     val totalMs = remember(pool) { pool.sumOf { it.durationMs } }
-    val sizeById = remember(notes) {
+    val sizeById = remember(notes, refreshTick) {
         val dir = NoteStore.dir(context)
         notes.associate { it.id to runCatching { it.audioFile(dir).length() }.getOrDefault(0L) }
     }
@@ -657,6 +699,19 @@ private fun NoteList(
                 },
                 label = { Text(stringResource(R.string.search_chip_trash)) },
             )
+        }
+        if (filter == com.walkerware.walkerpkm.data.NoteFilter.TRASHED) {
+            val trashedNotes = notes.filter { it.deletedAt > 0L }
+            if (trashedNotes.isNotEmpty()) {
+                FilledTonalButton(
+                    onClick = { confirmEmptyTrash = true },
+                    modifier = Modifier.padding(bottom = 12.dp),
+                ) {
+                    Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(stringResource(R.string.empty_trash))
+                }
+            }
         }
         if (selectionMode) {
             val allVisibleSelected = hits.isNotEmpty() && hits.all { it.note.id in selectedIds }
@@ -922,6 +977,22 @@ private fun NoteList(
         )
     }
 
+    if (confirmEmptyTrash) {
+        val trashedCount = notes.count { it.deletedAt > 0L }
+        AlertDialog(
+            onDismissRequest = { confirmEmptyTrash = false },
+            title = { Text(stringResource(R.string.empty_trash)) },
+            text = { Text(stringResource(R.string.delete_forever_confirm, trashedCount)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmEmptyTrash = false
+                    onDeleteForeverSelected(notes.filter { it.deletedAt > 0L })
+                }) { Text(stringResource(R.string.empty_trash)) }
+            },
+            dismissButton = { TextButton(onClick = { confirmEmptyTrash = false }) { Text(stringResource(android.R.string.cancel)) } },
+        )
+    }
+
     val swipeTarget = swipeDeleteNote
     if (swipeTarget != null) {
         val inTrashSwipe = filter == com.walkerware.walkerpkm.data.NoteFilter.TRASHED
@@ -978,13 +1049,61 @@ private data class ImportItem(
 private fun CallsScreen(
     notes: List<VoiceNote>,
     onBack: () -> Unit,
-    onOpenCall: (ImportItem) -> Unit,
+    onOpenCall: (ImportItem, List<ImportItem>) -> Unit,
+    onShowUndo: (String, () -> Unit) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var items by remember { mutableStateOf<List<ImportItem>>(emptyList()) }
     var denied by remember { mutableStateOf(false) }
-    var importingUri by remember { mutableStateOf<String?>(null) }
+    var pendingDelete by remember { mutableStateOf<ImportItem?>(null) }
+    val deleteLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult(),
+    ) { result ->
+        val item = pendingDelete
+        pendingDelete = null
+        if (item != null && result.resultCode == android.app.Activity.RESULT_OK) {
+            CallNoteStore.delete(context, item.uriString)
+            items = items.filterNot { it.uriString == item.uriString }
+            Toast.makeText(context, R.string.calls_recording_deleted, Toast.LENGTH_SHORT).show()
+        }
+    }
+    fun hideItem(item: ImportItem) {
+        scope.launch(Dispatchers.IO) {
+            val stored = CallNoteStore.load(context, item.uriString) ?: CallNote()
+            stored.hidden = true
+            CallNoteStore.save(context, item.uriString, stored)
+        }
+        items = items.filterNot { it.uriString == item.uriString }
+        onShowUndo(context.getString(R.string.calls_remove_from_list)) {
+            scope.launch(Dispatchers.IO) {
+                val restored = CallNoteStore.load(context, item.uriString) ?: CallNote()
+                restored.hidden = false
+                CallNoteStore.save(context, item.uriString, restored)
+            }
+            scope.launch {
+                items = withContext(Dispatchers.IO) {
+                    queryCallRecordings(context).filter { !CallNoteStore.isHidden(context, it.uriString) }
+                }
+            }
+        }
+    }
+    fun requestDeleteRecording(item: ImportItem) {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            runCatching {
+                val sender = MediaStore.createDeleteRequest(
+                    context.contentResolver, listOf(Uri.parse(item.uriString)),
+                )
+                deleteLauncher.launch(
+                    androidx.activity.result.IntentSenderRequest.Builder(sender).build(),
+                )
+            }.onFailure {
+                Toast.makeText(context, R.string.calls_delete_failed, Toast.LENGTH_LONG).show()
+            }
+        } else {
+            hideItem(item)
+        }
+    }
     var playingUri by remember { mutableStateOf<String?>(null) }
     val player = remember { ExoPlayer.Builder(context).build() }
     DisposableEffect(Unit) { onDispose { player.release() } }
@@ -1069,6 +1188,46 @@ private fun CallsScreen(
             else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(items, key = { it.uriString }) { item ->
                     val already = item.uriString in importedUris
+                    val dismissState = androidx.compose.material3.rememberSwipeToDismissBoxState(
+                        confirmValueChange = { value ->
+                            when (value) {
+                                androidx.compose.material3.SwipeToDismissBoxValue.StartToEnd -> {
+                                    hideItem(item)
+                                    false
+                                }
+                                androidx.compose.material3.SwipeToDismissBoxValue.EndToStart -> {
+                                    pendingDelete = item
+                                    false
+                                }
+                                androidx.compose.material3.SwipeToDismissBoxValue.Settled -> true
+                            }
+                        }
+                    )
+                    androidx.compose.material3.SwipeToDismissBox(
+                        state = dismissState,
+                        backgroundContent = {
+                            val dir = dismissState.dismissDirection
+                            Box(
+                                Modifier.fillMaxSize().clip(RoundedCornerShape(20.dp))
+                                    .background(
+                                        if (dir == androidx.compose.material3.SwipeToDismissBoxValue.StartToEnd)
+                                            MaterialTheme.colorScheme.primaryContainer
+                                        else MaterialTheme.colorScheme.errorContainer
+                                    )
+                                    .padding(horizontal = 20.dp),
+                                contentAlignment = if (dir == androidx.compose.material3.SwipeToDismissBoxValue.StartToEnd)
+                                    Alignment.CenterStart
+                                else Alignment.CenterEnd,
+                            ) {
+                                if (dir == androidx.compose.material3.SwipeToDismissBoxValue.StartToEnd) {
+                                    Icon(Icons.Filled.Archive, contentDescription = stringResource(R.string.calls_remove_from_list), tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                                } else {
+                                    Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.delete_recording), tint = MaterialTheme.colorScheme.onErrorContainer)
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
                     Surface(
                         shape = RoundedCornerShape(20.dp),
                         color = if (already) MaterialTheme.colorScheme.surfaceContainerLow
@@ -1077,7 +1236,7 @@ private fun CallsScreen(
                     ) {
                         Row(
                             Modifier.padding(14.dp)
-                                .clickable { onOpenCall(item) },
+                                .clickable { onOpenCall(item, items) },
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             val isPlayingThis = playingUri == item.uriString
@@ -1118,10 +1277,27 @@ private fun CallsScreen(
                             }
                         }
                     }
+                    }
                 }
                 item { Spacer(Modifier.height(8.dp)) }
             }
         }
+    }
+
+    val pending = pendingDelete
+    if (pending != null) {
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text(stringResource(R.string.delete_recording)) },
+            text = { Text(stringResource(R.string.calls_delete_confirm)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingDelete = null
+                    requestDeleteRecording(pending)
+                }) { Text(stringResource(R.string.delete_recording)) }
+            },
+            dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text(stringResource(android.R.string.cancel)) } },
+        )
     }
 }
 
@@ -1406,7 +1582,7 @@ private fun RecordScreen(recorder: Recorder, autoStart: Boolean, onSaved: (Voice
 }
 
 @Composable
-private fun DetailScreen(note: VoiceNote, onBack: () -> Unit, onOpenSettings: () -> Unit, onChanged: () -> Unit, onDelete: () -> Unit) {
+private fun DetailScreen(note: VoiceNote, onBack: () -> Unit, onOpenSettings: () -> Unit, onChanged: () -> Unit, onDelete: () -> Unit, onPrevious: (() -> Unit)? = null, onNext: (() -> Unit)? = null) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val prefs = remember { context.getSharedPreferences("pkm_settings", Context.MODE_PRIVATE) }
@@ -1471,7 +1647,26 @@ private fun DetailScreen(note: VoiceNote, onBack: () -> Unit, onOpenSettings: ()
         }
     }
 
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    val swipeThresholdPx = with(LocalDensity.current) { 120.dp.toPx() }
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+            .pointerInput(note.id, onPrevious, onNext) {
+                var total = 0f
+                detectHorizontalDragGestures(
+                    onHorizontalDrag = { change, amount -> total += amount; change.consume() },
+                    onDragEnd = {
+                        when {
+                            total < -swipeThresholdPx -> onNext?.invoke()
+                            total > swipeThresholdPx -> onPrevious?.invoke()
+                        }
+                        total = 0f
+                    },
+                    onDragCancel = { total = 0f },
+                )
+            }
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.Filled.ArrowBack, contentDescription = null) }
             Text(title, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -1570,7 +1765,7 @@ private fun DetailScreen(note: VoiceNote, onBack: () -> Unit, onOpenSettings: ()
 
         if (!audioGone) {
         FilledTonalButton(
-            enabled = !busy,
+            enabled = !busy && transcript.isBlank(),
             onClick = {
                 if (apiKey.isBlank()) {
                     showKeyPrompt = true
@@ -1676,7 +1871,7 @@ private fun DetailScreen(note: VoiceNote, onBack: () -> Unit, onOpenSettings: ()
                     }
                 }
                 FilledTonalButton(
-                    enabled = !busy && transcript.isNotBlank(),
+                    enabled = !busy && transcript.isNotBlank() && summary.isBlank(),
                     onClick = {
                         val mode = runCatching { SummarizeMode.valueOf(prefs.getString("summarize_mode", "AUTO") ?: "AUTO") }.getOrDefault(SummarizeMode.AUTO)
                         if (apiKey.isBlank() &&
@@ -1823,7 +2018,7 @@ private fun DetailScreen(note: VoiceNote, onBack: () -> Unit, onOpenSettings: ()
  * Calls stay separate from notes — nothing is imported or copied into notes.
  */
 @Composable
-private fun CallDetailScreen(item: ImportItem, onBack: () -> Unit, onOpenSettings: () -> Unit) {
+private fun CallDetailScreen(item: ImportItem, onBack: () -> Unit, onOpenSettings: () -> Unit, onPrevious: (() -> Unit)? = null, onNext: (() -> Unit)? = null) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val prefs = remember { context.getSharedPreferences("pkm_settings", Context.MODE_PRIVATE) }
@@ -1931,7 +2126,26 @@ private fun CallDetailScreen(item: ImportItem, onBack: () -> Unit, onOpenSetting
         }
     }
 
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    val swipeThresholdPx = with(LocalDensity.current) { 120.dp.toPx() }
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+            .pointerInput(item.uriString, onPrevious, onNext) {
+                var total = 0f
+                detectHorizontalDragGestures(
+                    onHorizontalDrag = { change, amount -> total += amount; change.consume() },
+                    onDragEnd = {
+                        when {
+                            total < -swipeThresholdPx -> onNext?.invoke()
+                            total > swipeThresholdPx -> onPrevious?.invoke()
+                        }
+                        total = 0f
+                    },
+                    onDragCancel = { total = 0f },
+                )
+            }
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.Filled.ArrowBack, contentDescription = null) }
             Text(title, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -2018,7 +2232,7 @@ private fun CallDetailScreen(item: ImportItem, onBack: () -> Unit, onOpenSetting
         }
 
         FilledTonalButton(
-            enabled = !busy,
+            enabled = !busy && transcript.isBlank(),
             onClick = {
                 if (apiKey.isBlank()) {
                     showKeyPrompt = true
@@ -2128,7 +2342,7 @@ private fun CallDetailScreen(item: ImportItem, onBack: () -> Unit, onOpenSetting
                     }
                 }
                 FilledTonalButton(
-                    enabled = !busy && transcript.isNotBlank(),
+                    enabled = !busy && transcript.isNotBlank() && summary.isBlank(),
                     onClick = {
                         val mode = runCatching { SummarizeMode.valueOf(prefs.getString("summarize_mode", "AUTO") ?: "AUTO") }.getOrDefault(SummarizeMode.AUTO)
                         if (apiKey.isBlank() &&
@@ -2186,7 +2400,7 @@ private fun CallDetailScreen(item: ImportItem, onBack: () -> Unit, onOpenSetting
         AlertDialog(
             onDismissRequest = { confirmDeleteRecording = false },
             title = { Text(stringResource(R.string.delete_recording)) },
-            text = { Text(stringResource(R.string.delete_recording_confirm)) },
+            text = { Text(stringResource(R.string.calls_delete_confirm)) },
             confirmButton = {
                 TextButton(onClick = {
                     confirmDeleteRecording = false
