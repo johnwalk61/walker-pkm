@@ -129,6 +129,8 @@ import com.walkerware.walkerpkm.ai.NanoSummarizer
 import com.walkerware.walkerpkm.ai.SummarizeMode
 import com.walkerware.walkerpkm.ai.SummaryEngine
 import com.walkerware.walkerpkm.audio.Recorder
+import com.walkerware.walkerpkm.data.CallNote
+import com.walkerware.walkerpkm.data.CallNoteStore
 import com.walkerware.walkerpkm.data.NoteStore
 import com.walkerware.walkerpkm.data.VoiceNote
 import kotlinx.coroutines.Dispatchers
@@ -173,6 +175,7 @@ private sealed interface Screen {
     data class Record(val autoStart: Boolean = false) : Screen
     data object Settings : Screen
     data class Detail(val noteId: String) : Screen
+    data class CallDetail(val item: ImportItem) : Screen
 }
 
 @Composable
@@ -329,16 +332,12 @@ private fun PkmRoot() {
                     Screen.Calls -> CallsScreen(
                         notes = notes,
                         onBack = { screen = Screen.List },
-                        onImported = { note ->
-                            scope.launch {
-                                val loaded = withContext(Dispatchers.IO) {
-                                    NoteStore.save(context, note)
-                                    NoteStore.loadAll(context)
-                                }
-                                notes = loaded
-                                screen = Screen.Detail(note.id)
-                            }
-                        },
+                        onOpenCall = { item -> screen = Screen.CallDetail(item) },
+                    )
+                    is Screen.CallDetail -> CallDetailScreen(
+                        item = s.item,
+                        onBack = { screen = Screen.Calls },
+                        onOpenSettings = { screen = Screen.Settings },
                     )
                     Screen.Settings -> SettingsScreen(notes.filter { it.deletedAt == 0L })
                     is Screen.Detail -> {
@@ -979,7 +978,7 @@ private data class ImportItem(
 private fun CallsScreen(
     notes: List<VoiceNote>,
     onBack: () -> Unit,
-    onImported: (VoiceNote) -> Unit,
+    onOpenCall: (ImportItem) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -999,7 +998,9 @@ private fun CallsScreen(
         notes.mapNotNull { it.sourceUri.takeIf { s -> s.isNotEmpty() } }.toSet()
     }
     suspend fun loadItems() {
-        items = withContext(Dispatchers.IO) { queryCallRecordings(context) }
+        items = withContext(Dispatchers.IO) {
+            queryCallRecordings(context).filter { !CallNoteStore.isHidden(context, it.uriString) }
+        }
     }
     val callLogLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -1075,7 +1076,8 @@ private fun CallsScreen(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Row(
-                            Modifier.padding(14.dp),
+                            Modifier.padding(14.dp)
+                                .clickable { onOpenCall(item) },
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             val isPlayingThis = playingUri == item.uriString
@@ -1113,27 +1115,6 @@ private fun CallsScreen(
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
-                            } else {
-                                FilledTonalButton(
-                                    enabled = importingUri == null,
-                                    onClick = {
-                                        importingUri = item.uriString
-                                        scope.launch {
-                                            val note = withContext(Dispatchers.IO) {
-                                                importRecording(context, item)
-                                            }
-                                            importingUri = null
-                                            if (note != null) onImported(note)
-                                            else Toast.makeText(context, "Import failed", Toast.LENGTH_LONG).show()
-                                        }
-                                    },
-                                ) {
-                                    if (importingUri == item.uriString) {
-                                        CircularProgressIndicator(Modifier.size(16.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                    }
-                                    Text(stringResource(R.string.import_action))
-                                }
                             }
                         }
                     }
@@ -1187,13 +1168,25 @@ private fun queryCallRecordings(context: Context): List<ImportItem> {
     }
     val labels = callLogLabels(context, out)
     return out.map { item ->
-        val label = labels[item.uriString].orEmpty().ifEmpty {
-            when {
-                "_in." in item.name -> "Incoming call"
-                "_out." in item.name -> "Outgoing call"
-                else -> ""
-            }
+        val stored = CallNoteStore.load(context, item.uriString)
+        val matched = labels[item.uriString].orEmpty()
+        if (matched.isNotBlank() && matched != stored?.callerLabel) {
+            // Persist at first match: clearing the call log later must not
+            // unlabel this recording.
+            val updated = stored ?: CallNote()
+            updated.callerLabel = matched
+            CallNoteStore.save(context, item.uriString, updated)
         }
+        val label = matched
+            .ifBlank { stored?.callerLabel.orEmpty() }
+            .ifBlank { contactLabelFromTag(context, item) }
+            .ifEmpty {
+                when {
+                    "_in" in item.name -> "Incoming call"
+                    "_out" in item.name -> "Outgoing call"
+                    else -> ""
+                }
+            }
         item.copy(callLabel = label)
     }.sortedByDescending { it.dateAddedMs }
 }
@@ -1203,6 +1196,31 @@ private fun queryCallRecordings(context: Context): List<ImportItem> {
  * starting within 3 minutes of the recording. Empty when the call-log
  * permission is denied (the caller then just sees date/direction).
  */
+/**
+ * Recovers a caller label from a phone number embedded in the reason tag
+ * (e.g. a RegEx rule's number), resolved through Contacts. Used when the
+ * call log has no matching entry (e.g. after the user cleared it).
+ */
+private fun contactLabelFromTag(context: Context, item: ImportItem): String {
+    val digits = item.reasonTag.filter { it.isDigit() }
+    if (digits.length < 7) return ""
+    val kind = when {
+        "_in" in item.name -> "Incoming"
+        "_out" in item.name -> "Outgoing"
+        else -> return ""
+    }
+    val name = runCatching {
+        val uri = android.provider.ContactsContract.PhoneLookup.CONTENT_FILTER_URI
+            .buildUpon().appendPath(android.net.Uri.encode(digits)).build()
+        context.contentResolver.query(
+            uri,
+            arrayOf(android.provider.ContactsContract.PhoneLookup.DISPLAY_NAME),
+            null, null, null,
+        )?.use { c -> if (c.moveToFirst()) c.getString(0).orEmpty() else "" }
+    }.getOrNull().orEmpty()
+    return if (name.isNotBlank()) "$kind · $name" else ""
+}
+
 private fun callLogLabels(context: Context, items: List<ImportItem>): Map<String, String> {
     if (items.isEmpty()) return emptyMap()
     val calls = mutableListOf<Triple<Long, Int, String>>()
@@ -1213,7 +1231,6 @@ private fun callLogLabels(context: Context, items: List<ImportItem>): Map<String
                 android.provider.CallLog.Calls.NUMBER,
                 android.provider.CallLog.Calls.DATE,
                 android.provider.CallLog.Calls.TYPE,
-                android.provider.CallLog.Calls.CACHED_NAME,
             ),
             null,
             null,
@@ -1222,18 +1239,35 @@ private fun callLogLabels(context: Context, items: List<ImportItem>): Map<String
             val numIdx = cursor.getColumnIndexOrThrow(android.provider.CallLog.Calls.NUMBER)
             val dateIdx = cursor.getColumnIndexOrThrow(android.provider.CallLog.Calls.DATE)
             val typeIdx = cursor.getColumnIndexOrThrow(android.provider.CallLog.Calls.TYPE)
-            val nameIdx = cursor.getColumnIndex(android.provider.CallLog.Calls.CACHED_NAME)
             while (cursor.moveToNext()) {
                 val number = cursor.getString(numIdx).orEmpty()
                 val date = cursor.getLong(dateIdx)
                 val type = cursor.getInt(typeIdx)
-                val cached = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty() else ""
-                val who = cached.ifBlank { number }
+                val who = number
                 if (who.isNotBlank() && date > 0) calls += Triple(date, type, who)
             }
         }
     }
     if (calls.isEmpty()) return emptyMap()
+    // Contact display names by number (the call log's cached_name column is
+    // rejected by this provider build, which silently emptied the labels).
+    val contactNames = mutableMapOf<String, String>()
+    for (number in calls.map { it.third }.distinct()) {
+        runCatching {
+            val uri = android.provider.ContactsContract.PhoneLookup.CONTENT_FILTER_URI
+                .buildUpon().appendPath(android.net.Uri.encode(number)).build()
+            context.contentResolver.query(
+                uri,
+                arrayOf(android.provider.ContactsContract.PhoneLookup.DISPLAY_NAME),
+                null, null, null,
+            )?.use { c ->
+                if (c.moveToFirst()) {
+                    val n = c.getString(0).orEmpty()
+                    if (n.isNotBlank()) contactNames[number] = n
+                }
+            }
+        }
+    }
     val result = mutableMapOf<String, String>()
     for (item in items) {
         val best = calls.minByOrNull { kotlin.math.abs(it.first - item.dateAddedMs) } ?: continue
@@ -1244,7 +1278,8 @@ private fun callLogLabels(context: Context, items: List<ImportItem>): Map<String
             android.provider.CallLog.Calls.MISSED_TYPE -> "Missed"
             else -> "Call"
         }
-        result[item.uriString] = "$kind · ${best.third}"
+        val who2 = contactNames[best.third] ?: best.third
+        result[item.uriString] = "$kind · $who2"
     }
     return result
 }
@@ -1780,6 +1815,463 @@ private fun DetailScreen(note: VoiceNote, onBack: () -> Unit, onOpenSettings: ()
         )
     }
 }
+
+/**
+ * A call recording's own detail screen: same features as a note's detail
+ * (play, transcribe, summarize, listen, copy/share) but backed by the
+ * MediaStore recording itself, with results kept in a CallNote sidecar.
+ * Calls stay separate from notes — nothing is imported or copied into notes.
+ */
+@Composable
+private fun CallDetailScreen(item: ImportItem, onBack: () -> Unit, onOpenSettings: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val prefs = remember { context.getSharedPreferences("pkm_settings", Context.MODE_PRIVATE) }
+    val apiKey = prefs.getString("gemini_key", "").orEmpty()
+    val stored = remember(item.uriString) { CallNoteStore.load(context, item.uriString) }
+    var title by remember(item.uriString) {
+        mutableStateOf(stored?.title?.takeIf { it.isNotBlank() } ?: derivedCallTitle(item))
+    }
+    var transcript by remember(item.uriString) { mutableStateOf(stored?.transcript.orEmpty()) }
+    var summary by remember(item.uriString) { mutableStateOf(stored?.summary.orEmpty()) }
+    var actions by remember(item.uriString) { mutableStateOf(stored?.actionItems.orEmpty()) }
+    var transcriptSource by remember(item.uriString) { mutableStateOf(stored?.transcriptSource.orEmpty()) }
+    var summarySource by remember(item.uriString) { mutableStateOf(stored?.summarySource.orEmpty()) }
+    var busy by remember { mutableStateOf(false) }
+    var showRename by remember { mutableStateOf(false) }
+    var showKeyPrompt by remember { mutableStateOf(false) }
+    var showNanoPrompt by remember { mutableStateOf(false) }
+    var pendingMode by remember { mutableStateOf(SummarizeMode.AUTO) }
+    var confirmDeleteRecording by remember { mutableStateOf(false) }
+    var confirmRemove by remember { mutableStateOf(false) }
+
+    fun persist() {
+        CallNoteStore.save(
+            context, item.uriString,
+            CallNote(
+                title = title, transcript = transcript, summary = summary,
+                actionItems = actions, transcriptSource = transcriptSource,
+                summarySource = summarySource, hidden = false,
+            ),
+        )
+    }
+
+    fun doSummarize(effectiveMode: SummarizeMode) {
+        busy = true
+        scope.launch {
+            val model = prefs.getString("gemini_model", GeminiAi.DEFAULT_MODEL) ?: GeminiAi.DEFAULT_MODEL
+            val result = withContext(Dispatchers.IO) {
+                SummaryEngine.summarize(context, transcript, effectiveMode, apiKey, model)
+            }
+            busy = false
+            if (result != null) {
+                summary = result.summary
+                if (result.actionItems.isNotEmpty()) actions = result.actionItems
+                summarySource = result.source
+                persist()
+            } else {
+                Toast.makeText(context, R.string.summarize_failed, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    var speaking by remember(item.uriString) { mutableStateOf<String?>(null) }
+    val speaker = remember(item.uriString) { Speaker(context) { speaking = null } }
+    DisposableEffect(item.uriString) { onDispose { speaker.shutdown() } }
+
+    val player = remember(item.uriString) {
+        ExoPlayer.Builder(context).build().apply {
+            setMediaItem(MediaItem.fromUri(Uri.parse(item.uriString)))
+            prepare()
+        }
+    }
+    DisposableEffect(player) { onDispose { player.release() } }
+    var playing by remember { mutableStateOf(false) }
+    var position by remember { mutableLongStateOf(0L) }
+    val duration = item.durationMs.coerceAtLeast(1L)
+    LaunchedEffect(playing) {
+        while (playing) {
+            position = player.currentPosition
+            if (!player.isPlaying && player.playbackState != androidx.media3.common.Player.STATE_BUFFERING) {
+                playing = false
+            }
+            delay(250)
+        }
+    }
+
+    val deleteLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult(),
+    ) { result ->
+        if (result.resultCode == android.app.Activity.RESULT_OK) {
+            CallNoteStore.delete(context, item.uriString)
+            Toast.makeText(context, R.string.calls_recording_deleted, Toast.LENGTH_SHORT).show()
+            onBack()
+        }
+    }
+    fun deleteRecording() {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            runCatching {
+                val sender = MediaStore.createDeleteRequest(
+                    context.contentResolver, listOf(Uri.parse(item.uriString)),
+                )
+                deleteLauncher.launch(
+                    androidx.activity.result.IntentSenderRequest.Builder(sender).build(),
+                )
+            }.onFailure {
+                Toast.makeText(context, R.string.calls_delete_failed, Toast.LENGTH_LONG).show()
+            }
+        } else {
+            CallNoteStore.save(
+                context, item.uriString,
+                CallNote(title = title, transcript = transcript, summary = summary,
+                    actionItems = actions, transcriptSource = transcriptSource,
+                    summarySource = summarySource, hidden = true),
+            )
+            onBack()
+        }
+    }
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) { Icon(Icons.Filled.ArrowBack, contentDescription = null) }
+            Text(title, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+            IconButton(onClick = { showRename = true }) { Icon(Icons.Filled.Edit, contentDescription = stringResource(R.string.rename)) }
+        }
+        Text(
+            "${formatDateTime(item.dateAddedMs)} · ${formatDuration(item.durationMs)}" +
+                formatSize(item.sizeBytes).let { if (it.isNotEmpty()) " · $it" else "" } +
+                item.callLabel.let { if (it.isNotEmpty()) " · $it" else "" } +
+                item.reasonTag.let { if (it.isNotEmpty()) " · $it" else "" },
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
+            Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = {
+                    if (player.isPlaying) {
+                        player.pause(); playing = false
+                    } else {
+                        player.play(); playing = true
+                    }
+                }) {
+                    Icon(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(36.dp))
+                }
+                Slider(
+                    value = position.toFloat().coerceIn(0f, duration.toFloat()),
+                    onValueChange = { player.seekTo(it.toLong()); position = it.toLong() },
+                    valueRange = 0f..duration.toFloat(),
+                    modifier = Modifier.weight(1f),
+                )
+                Text(formatDuration(position), style = MaterialTheme.typography.labelMedium)
+            }
+        }
+
+        if (transcript.isBlank()) {
+            Text(stringResource(R.string.no_transcript_yet), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else {
+            Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(stringResource(R.string.transcript), style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                        if (transcriptSource.isNotBlank()) {
+                            Text(
+                                if (transcriptSource == "gemini") stringResource(R.string.source_note_transcribed_gemini)
+                                else stringResource(R.string.source_note_transcribed_live),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        IconButton(onClick = {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("transcript", transcript))
+                            Toast.makeText(context, R.string.copied, Toast.LENGTH_SHORT).show()
+                        }) {
+                            Icon(Icons.Filled.ContentCopy, contentDescription = stringResource(R.string.copy_transcript), modifier = Modifier.size(18.dp))
+                        }
+                        IconButton(onClick = {
+                            val send = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_SUBJECT, title)
+                                putExtra(Intent.EXTRA_TEXT, transcript)
+                            }
+                            context.startActivity(Intent.createChooser(send, null))
+                        }) {
+                            Icon(Icons.Filled.Share, contentDescription = stringResource(R.string.share), modifier = Modifier.size(18.dp))
+                        }
+                        IconButton(onClick = {
+                            if (speaking == "transcript") speaker.stop()
+                            else { speaking = "transcript"; speaker.speak(transcript) }
+                        }) {
+                            Icon(
+                                if (speaking == "transcript") Icons.Filled.Stop else Icons.Filled.VolumeUp,
+                                contentDescription = stringResource(if (speaking == "transcript") R.string.stop_listen else R.string.listen),
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                    SelectionContainer {
+                        Text(transcript, style = MaterialTheme.typography.bodyLarge)
+                    }
+                }
+            }
+        }
+
+        FilledTonalButton(
+            enabled = !busy,
+            onClick = {
+                if (apiKey.isBlank()) {
+                    showKeyPrompt = true
+                    return@FilledTonalButton
+                }
+                busy = true
+                scope.launch {
+                    try {
+                        val model = prefs.getString("gemini_model", GeminiAi.DEFAULT_MODEL) ?: GeminiAi.DEFAULT_MODEL
+                        val result = withContext(Dispatchers.IO) {
+                            val ext = item.name.substringAfterLast('.', "ogg").lowercase().take(5).ifBlank { "ogg" }
+                            val tmp = java.io.File(context.cacheDir, "call-transcribe.${ext}")
+                            context.contentResolver.openInputStream(Uri.parse(item.uriString))?.use { input ->
+                                tmp.outputStream().use { output -> input.copyTo(output) }
+                            } ?: throw java.io.IOException("Could not read recording")
+                            try {
+                                GeminiAi.transcribe(apiKey, model, tmp)
+                            } finally {
+                                tmp.delete()
+                            }
+                        }
+                        transcript = result.transcript
+                        transcriptSource = "gemini"
+                        if (result.title.isNotBlank()) title = result.title
+                        if (summary.isBlank() && result.summary.isNotBlank()) {
+                            summary = result.summary
+                            summarySource = "cloud"
+                        }
+                        if (actions.isEmpty() && result.actionItems.isNotEmpty()) {
+                            actions = result.actionItems
+                        }
+                        persist()
+                    } catch (e: Exception) {
+                        Toast.makeText(context, "${context.getString(R.string.transcribe_failed)}: ${e.message}", Toast.LENGTH_LONG).show()
+                    }
+                    busy = false
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            if (busy) CircularProgressIndicator(Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(stringResource(if (busy) R.string.transcribing else R.string.transcribe))
+        }
+        if (apiKey.isBlank()) {
+            Text(stringResource(R.string.need_gemini_key), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+
+        Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(stringResource(R.string.summary), style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                    if (summarySource.isNotBlank()) {
+                        Text(
+                            when (summarySource) {
+                                "nano" -> stringResource(R.string.source_note_summary_nano)
+                                "cloud" -> stringResource(R.string.source_note_summary_cloud)
+                                else -> stringResource(R.string.source_note_summary_simple)
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    if (summary.isNotBlank()) {
+                        IconButton(onClick = {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("summary", summary))
+                            Toast.makeText(context, R.string.copied, Toast.LENGTH_SHORT).show()
+                        }) {
+                            Icon(Icons.Filled.ContentCopy, contentDescription = stringResource(R.string.copy_summary), modifier = Modifier.size(18.dp))
+                        }
+                        IconButton(onClick = {
+                            val send = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_SUBJECT, title)
+                                putExtra(Intent.EXTRA_TEXT, summary)
+                            }
+                            context.startActivity(Intent.createChooser(send, null))
+                        }) {
+                            Icon(Icons.Filled.Share, contentDescription = stringResource(R.string.share), modifier = Modifier.size(18.dp))
+                        }
+                        IconButton(onClick = {
+                            if (speaking == "summary") speaker.stop()
+                            else { speaking = "summary"; speaker.speak(summary) }
+                        }) {
+                            Icon(
+                                if (speaking == "summary") Icons.Filled.Stop else Icons.Filled.VolumeUp,
+                                contentDescription = stringResource(R.string.listen_summary),
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+                if (summary.isBlank()) {
+                    Text("—", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    Text(summary, style = MaterialTheme.typography.bodyLarge)
+                }
+                if (actions.isNotEmpty()) {
+                    Text(stringResource(R.string.action_items), style = MaterialTheme.typography.titleSmall)
+                    actions.forEach { actionItem ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Filled.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(actionItem, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                }
+                FilledTonalButton(
+                    enabled = !busy && transcript.isNotBlank(),
+                    onClick = {
+                        val mode = runCatching { SummarizeMode.valueOf(prefs.getString("summarize_mode", "AUTO") ?: "AUTO") }.getOrDefault(SummarizeMode.AUTO)
+                        if (apiKey.isBlank() &&
+                            (mode == SummarizeMode.AUTO || mode == SummarizeMode.CLOUD) &&
+                            !prefs.getBoolean("nano_prompt_dismissed", false)
+                        ) {
+                            pendingMode = mode
+                            showNanoPrompt = true
+                        } else {
+                            doSummarize(mode)
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    if (busy) CircularProgressIndicator(Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(stringResource(if (busy) R.string.summarizing else R.string.summarize))
+                }
+            }
+        }
+
+        FilledTonalButton(onClick = { confirmDeleteRecording = true }, modifier = Modifier.fillMaxWidth()) {
+            Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(stringResource(R.string.delete_recording))
+        }
+        FilledTonalButton(onClick = { confirmRemove = true }, modifier = Modifier.fillMaxWidth()) {
+            Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(stringResource(R.string.calls_remove_from_list))
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+
+    if (showRename) {
+        var draft by remember { mutableStateOf(title) }
+        AlertDialog(
+            onDismissRequest = { showRename = false },
+            title = { Text(stringResource(R.string.rename)) },
+            text = {
+                OutlinedTextField(value = draft, onValueChange = { draft = it }, label = { Text(stringResource(R.string.title_label)) })
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    title = draft
+                    showRename = false
+                    persist()
+                }) { Text(stringResource(R.string.save)) }
+            },
+            dismissButton = { TextButton(onClick = { showRename = false }) { Text(stringResource(android.R.string.cancel)) } },
+        )
+    }
+
+    if (confirmDeleteRecording) {
+        AlertDialog(
+            onDismissRequest = { confirmDeleteRecording = false },
+            title = { Text(stringResource(R.string.delete_recording)) },
+            text = { Text(stringResource(R.string.delete_recording_confirm)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDeleteRecording = false
+                    deleteRecording()
+                }) { Text(stringResource(R.string.delete_recording)) }
+            },
+            dismissButton = { TextButton(onClick = { confirmDeleteRecording = false }) { Text(stringResource(android.R.string.cancel)) } },
+        )
+    }
+
+    if (confirmRemove) {
+        AlertDialog(
+            onDismissRequest = { confirmRemove = false },
+            title = { Text(stringResource(R.string.calls_remove_from_list)) },
+            text = { Text(stringResource(R.string.calls_remove_confirm)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmRemove = false
+                    CallNoteStore.save(
+                        context, item.uriString,
+                        CallNote(
+                            title = title, transcript = transcript, summary = summary,
+                            actionItems = actions, transcriptSource = transcriptSource,
+                            summarySource = summarySource, hidden = true,
+                        ),
+                    )
+                    onBack()
+                }) { Text(stringResource(R.string.calls_remove_from_list)) }
+            },
+            dismissButton = { TextButton(onClick = { confirmRemove = false }) { Text(stringResource(android.R.string.cancel)) } },
+        )
+    }
+
+    if (showNanoPrompt) {
+        AlertDialog(
+            onDismissRequest = {
+                showNanoPrompt = false
+                prefs.edit().putBoolean("nano_prompt_dismissed", true).apply()
+            },
+            title = { Text(stringResource(R.string.nano_prompt_title)) },
+            text = { Text(stringResource(R.string.nano_prompt_text)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    showNanoPrompt = false
+                    prefs.edit()
+                        .putString("summarize_mode", "NANO")
+                        .putBoolean("nano_prompt_dismissed", true)
+                        .apply()
+                    doSummarize(SummarizeMode.NANO)
+                }) { Text(stringResource(R.string.nano_prompt_switch)) }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showNanoPrompt = false
+                    prefs.edit().putBoolean("nano_prompt_dismissed", true).apply()
+                    doSummarize(pendingMode)
+                }) { Text(stringResource(R.string.nano_prompt_keep)) }
+            },
+        )
+    }
+
+    if (showKeyPrompt) {
+        AlertDialog(
+            onDismissRequest = { showKeyPrompt = false },
+            title = { Text(stringResource(R.string.gemini_key_title)) },
+            text = { Text(stringResource(R.string.need_gemini_key)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    showKeyPrompt = false
+                    onOpenSettings()
+                }) { Text(stringResource(R.string.settings_title)) }
+            },
+            dismissButton = { TextButton(onClick = { showKeyPrompt = false }) { Text(stringResource(android.R.string.cancel)) } },
+        )
+    }
+}
+
+private fun derivedCallTitle(item: ImportItem): String {
+    val stamp = SimpleDateFormat("MMM d, yyyy · HH:mm", Locale.getDefault())
+        .format(Date(item.dateAddedMs))
+    return listOf(item.callLabel, item.reasonTag, stamp)
+        .filter { it.isNotBlank() }
+        .joinToString(" · ")
+}
+
 
 @Composable
 private fun SettingsScreen(notes: List<VoiceNote>) {

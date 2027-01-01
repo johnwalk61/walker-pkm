@@ -37,6 +37,10 @@
     <string name="gemini_model_hint">Prepopulated with the current default — change it if Google deprecates this model (a 404 means it moved). Saved with the API key above.</string>
     <string name="delete_recording">Delete recording</string>
     <string name="delete_recording_confirm">Delete the audio recording? The transcript, summary and action items are kept.</string>
+    <string name="calls_remove_from_list">Remove from Calls</string>
+    <string name="calls_remove_confirm">Remove this call from the Calls list? The recording itself stays in Walker Call Answer.</string>
+    <string name="calls_recording_deleted">Recording deleted</string>
+    <string name="calls_delete_failed">Could not delete the recording</string>
     <string name="recording_deleted">Recording deleted — transcript and summary kept.</string>
     <string name="delete_recordings_only">Recordings only</string>
     <string name="delete_audio_selected_confirm">Delete just the audio recordings for %1$d notes? Their transcripts and summaries are kept.</string>
@@ -78,7 +82,7 @@
     <string name="listen">Listen</string>
     <string name="import_recordings">Import call recordings</string>
     <string name="calls_title">Calls</string>
-    <string name="calls_subtitle">Recordings made by Walker Call Answer (or the old AM Call Assistant folder). Play them here, or add one to your notes to transcribe and summarize it.</string>
+    <string name="calls_subtitle">Recordings made by Walker Call Answer (or the old AM Call Assistant folder). Tap a call to play it, transcribe and summarize it — calls stay separate from your notes.</string>
     <string name="import_subtitle">Recordings made by Walker Call Answer (or the old AM Call Assistant folder). Importing copies the file in as a note you can transcribe and summarize.</string>
     <string name="import_action">Add to notes</string>
     <string name="imported_label">Imported</string>
