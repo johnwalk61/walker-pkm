@@ -230,6 +230,7 @@ private fun PkmRoot() {
     var ramp by remember { mutableLongStateOf(0L) }
 
     var pendingAutoStart by remember { mutableStateOf(false) }
+    var showMicOffer by remember { mutableStateOf(false) }
     val micLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) {
             screen = Screen.Record(pendingAutoStart)
@@ -243,8 +244,50 @@ private fun PkmRoot() {
             screen = Screen.Record(autoStart)
         } else {
             pendingAutoStart = autoStart
-            micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            showMicOffer = true
         }
+    }
+
+    if (showMicOffer) {
+        AlertDialog(
+            onDismissRequest = { showMicOffer = false },
+            title = { Text("Microphone permission") },
+            text = { Text("Grant the microphone (and other Walker permissions) through Shizuku, or allow it manually.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    when {
+                        !SuiteGrants.isInstalled(context) ->
+                            Toast.makeText(context, "Install Shizuku first", Toast.LENGTH_LONG).show()
+                        !SuiteGrants.isRunning() ->
+                            Toast.makeText(context, "Shizuku server not running — open Shizuku to start it", Toast.LENGTH_LONG).show()
+                        else -> {
+                            val prevDone = SuiteGrants.onDone
+                            SuiteGrants.onDone = {
+                                SuiteGrants.onDone = prevDone
+                                showMicOffer = false
+                                if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                                    screen = Screen.Record(pendingAutoStart)
+                                }
+                            }
+                            val started = SuiteGrants.grantAll(context)
+                            if (!started) {
+                                SuiteGrants.onDone = prevDone
+                                Toast.makeText(context, "Shizuku grant failed", Toast.LENGTH_SHORT).show()
+                            } else {
+                                Toast.makeText(context, "Granting all Walker permissions…", Toast.LENGTH_SHORT).show()
+                                showMicOffer = false
+                            }
+                        }
+                    }
+                }) { Text("Grant via Shizuku") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showMicOffer = false
+                    micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                }) { Text("Allow manually") }
+            },
+        )
     }
 
     Box(Modifier.fillMaxSize()) {
